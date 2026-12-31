@@ -238,7 +238,7 @@ export function Profile({ playerId }: { playerId: string }) {
 
       {editing && (
         <EditSheet
-          player={player} onClose={() => setEditing(false)} canDelete={perms.canDeletePlayer(player)}
+          player={player} onClose={() => setEditing(false)} canDelete={perms.canDeletePlayer(player)} canSetLevel={perms.isOrganiser}
           onDelete={() => {
             const problem = deletePlayer(playerId);
             if (problem) return Alert.alert("Can't delete", problem);
@@ -251,7 +251,7 @@ export function Profile({ playerId }: { playerId: string }) {
   );
 }
 
-function EditSheet({ player, onClose, onDelete, canDelete }: { player: Player; onClose: () => void; onDelete: () => void; canDelete: boolean }) {
+function EditSheet({ player, onClose, onDelete, canDelete, canSetLevel }: { player: Player; onClose: () => void; onDelete: () => void; canDelete: boolean; canSetLevel: boolean }) {
   const t = useTheme();
   const updatePlayer = useStore((s) => s.updatePlayer);
   const [name, setName] = useState(player.name);
@@ -260,7 +260,7 @@ function EditSheet({ player, onClose, onDelete, canDelete }: { player: Player; o
   const [away, setAway] = useState(player.away);
   const [error, setError] = useState<string | null>(null);
   const save = () => {
-    const problem = updatePlayer(player.id, { name, side, start, away });
+    const problem = updatePlayer(player.id, canSetLevel ? { name, side, start, away } : { name, side, away });
     if (problem) return setError(problem);
     onClose();
   };
@@ -271,9 +271,15 @@ function EditSheet({ player, onClose, onDelete, canDelete }: { player: Player; o
       {error && <T v="strong" color={t.bad}>{error}</T>}
       <T v="label" color={t.sub}>Court side</T>
       <Segmented value={side} onChange={setSide} options={[{ value: 'Left', label: 'Left' }, { value: 'Right', label: 'Right' }, { value: 'Both', label: 'Both' }]} />
-      <T v="label" color={t.sub}>Starting tier</T>
-      <Segmented value={start} onChange={setStart} options={([1, 2, 3] as StartTier[]).map((v) => ({ value: v, label: TIERS[v].name }))} />
-      {start !== player.start && <T v="small" color={t.sub}>Changing the starting tier replays every result from the new start, so this player's rating and others' can shift.</T>}
+      {canSetLevel ? (
+        <>
+          <T v="label" color={t.sub}>Starting tier</T>
+          <Segmented value={start} onChange={setStart} options={([1, 2, 3] as StartTier[]).map((v) => ({ value: v, label: TIERS[v].name }))} />
+          {start !== player.start && <T v="small" color={t.sub}>Changing the starting tier replays every result from the new start, so this player's rating and others' can shift.</T>}
+        </>
+      ) : (
+        <T v="small" color={t.sub}>Starting tier: {TIERS[player.start].name}. Only an admin can change it.</T>
+      )}
       <T v="label" color={t.sub}>Status</T>
       <Segmented value={away} onChange={setAway} options={[{ value: false, label: 'Playing' }, { value: true, label: 'Away' }]} />
       <T v="small" color={t.sub}>Away keeps the history and leaves the player out of matchmaking.</T>

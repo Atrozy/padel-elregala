@@ -177,6 +177,7 @@ function apply(s: Snapshot, c: Changes, user: User): Snapshot {
         const claim = !was.uid && p.uid === user.id && bare({ ...was, uid: user.id }) === bare(next);
         const own = (was.by === user.id || was.uid === user.id) && (was.uid ?? null) === (next.uid ?? null);
         if (!claim && !own) deny();
+        if (next.start !== was.start) deny('Only an admin can change a player\'s level (Silver, Gold, Platinum).');
       }
     }
     for (const other of players.values()) {

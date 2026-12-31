@@ -67,6 +67,10 @@ assert.equal(state.players.find((p) => p.id === id('Ali')).uid, u2.account.uid);
 await refused(403, u1.token, 'POST', '/api/changes', { players: { set: [{ ...ali, uid: u1.account.uid }] } });
 state = await must(u2.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Ali')), side: 'Left' }] } });
 assert.equal(state.players.find((p) => p.id === id('Ali')).side, 'Left');
+await refused(403, u2.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Ali')), start: 1 }] } });
+state = await must(admin.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Ali')), start: 2 }] } });
+assert.equal(state.players.find((p) => p.id === id('Ali')).stats.rating, 1300);
+state = await must(admin.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Ali')), start: 3 }] } });
 await refused(403, u2.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Bob')), side: 'Left' }] } }); ok('"that\'s me": take a free profile, edit only your own');
 
 // --- a match
