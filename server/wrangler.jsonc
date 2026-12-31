@@ -1,0 +1,20 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "padel-elregala",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "../dist-web",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "padel-elregala", "database_id": "1a8958cd-6ce7-4707-ad74-474c3dabf8f4" }
+  ],
+  "vars": {
+    // The old system's public project key. Used only to let accounts made there log in here the first time.
+    "FIREBASE_KEY": "AIzaSyCxf4OiRXbGF14io7ekyYrgZiY-LvrMw70"
+  },
+  "observability": { "enabled": true }
+}

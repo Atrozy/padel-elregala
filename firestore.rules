@@ -1,0 +1,82 @@
+rules_version = '2';
+// Padel Ladder shared ladders.
+// People log in with an email and a password. A group is reached by its code: anyone logged in who knows
+// the code can read it and add to it. Only the person who created something, the group's organiser,
+// or the admin can change or delete it.
+service cloud.firestore {
+  match /databases/{db}/documents {
+    function signedIn() { return request.auth != null && request.auth.token.firebase.sign_in_provider == 'password'; }
+    function isAdmin() { return signedIn() && request.auth.uid == 'Dmb2GoB5jtPV4RddoVYgT5zbuhm1'; }
+
+    match /groups/{code} {
+      function groupData() { return get(/databases/$(db)/documents/groups/$(code)).data; }
+      function isOrganiser() {
+        // Extra admins: the group document's "admins" list holds their login emails (small letters).
+        return signedIn() && (isAdmin() || groupData().ownerUid == request.auth.uid
+          || request.auth.token.email in groupData().get('admins', []));
+      }
+      // A ladder with schema 2 is saved one field per value. The first versions of the app saved a block of text
+      // in "json": on a schema 2 ladder those can no longer write.
+      function v2() { return groupData().get('schema', 1) >= 2; }
+      function isPlayer() { return !v2() || (!('json' in request.resource.data) && request.resource.data.name is string); }
+      function isMatch() { return !v2() || (!('json' in request.resource.data) && request.resource.data.teamA is list); }
+      function isTournament() { return !v2() || (!('json' in request.resource.data) && request.resource.data.rounds is list); }
+      function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+      // The outcome of the ladder calculation. Any phone may write it; every phone checks it against the results and puts it right.
+      function statKeys() { return ['rating', 'rank', 'played', 'wins', 'draws', 'losses']; }
+      function mine() { return signedIn() && resource.data.by == request.auth.uid; }
+      function madeByMe() { return signedIn() && request.resource.data.by == request.auth.uid; }
+
+      allow get: if signedIn();
+      allow list: if false; // codes can't be looked up
+      allow create: if isAdmin() && request.resource.data.ownerUid == request.auth.uid && code.size() == 8;
+      // Only the main admin changes the list of admins.
+      allow update: if isOrganiser() && request.resource.data.ownerUid == resource.data.ownerUid
+        && (isAdmin() || request.resource.data.get('admins', []) == resource.data.get('admins', []));
+      allow delete: if false;
+
+      match /players/{id} {
+        allow read: if signedIn();
+        // Everyone creates exactly one profile: their own (its id is their account id).
+        // Only the admin creates profiles for other people.
+        allow create: if isPlayer() && (isOrganiser()
+          || (signedIn() && id == request.auth.uid && request.resource.data.by == request.auth.uid
+              && request.resource.data.uid == request.auth.uid));
+        // A profile is changed by its player, by whoever created it, or by the organiser. Only the organiser can hand it to another account.
+        allow update: if isPlayer() && (isOrganiser()
+          // "That's me": take a profile nobody has taken yet. Nothing else may change with it.
+          || (signedIn() && resource.data.get('uid', null) == null
+              && request.resource.data.uid == request.auth.uid
+              && changed().hasOnly(['uid'].concat(statKeys())))
+          || ((mine() || resource.data.get('uid', null) == request.auth.uid) && signedIn()
+              && request.resource.data.by == resource.data.by
+              && request.resource.data.get('uid', null) == resource.data.get('uid', null))
+          || (signedIn() && v2() && changed().hasOnly(statKeys())));
+        allow delete: if mine() || isOrganiser();
+      }
+      match /photos/{id} {
+        function player() { return get(/databases/$(db)/documents/groups/$(code)/players/$(id)).data; }
+        allow read: if signedIn();
+        // Only the admin (organiser) sets or changes face photos.
+        allow create, update: if isOrganiser() && request.resource.data.data.size() < 200000;
+        allow delete: if isOrganiser()
+          || (signedIn() && !exists(/databases/$(db)/documents/groups/$(code)/players/$(id)));
+      }
+      // Matches and tournaments: only their creator (or the organiser) can score, edit or delete them.
+      match /matches/{id} {
+        allow read: if signedIn();
+        allow create: if isMatch() && (madeByMe() || isOrganiser());
+        allow update: if isMatch()
+          && (((mine() || isOrganiser()) && request.resource.data.by == resource.data.by)
+              || (signedIn() && v2() && changed().hasOnly(['points'])));
+        allow delete: if mine() || isOrganiser();
+      }
+      match /tournaments/{id} {
+        allow read: if signedIn();
+        allow create: if isTournament() && madeByMe();
+        allow update: if isTournament() && (mine() || isOrganiser()) && request.resource.data.by == resource.data.by;
+        allow delete: if mine() || isOrganiser();
+      }
+    }
+  }
+}

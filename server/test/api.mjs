@@ -1,0 +1,194 @@
+// End-to-end check of the server: node api.mjs <server address> <folder with the compiled engine>
+// Run it against a local test server with an empty database (schema.sql + test/seed.sql), never the live one.
+import { createRequire } from 'node:module';
+import assert from 'node:assert/strict';
+
+const [BASE, LIB] = process.argv.slice(2);
+const engine = createRequire(import.meta.url)(`${LIB}/engine/index.js`);
+const run = Date.now().toString(36);
+let passed = 0;
+const ok = (name) => { passed++; console.log('  ok', name); };
+
+async function call(token, method, path, body) {
+  const r = await fetch(BASE + path, {
+    method, headers: { ...(body ? { 'content-type': 'application/json' } : {}), ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return { status: r.status, body: await r.json() };
+}
+const must = async (token, method, path, body) => {
+  const r = await call(token, method, path, body);
+  assert.equal(r.status, 200, `${method} ${path}: ${JSON.stringify(r.body)}`);
+  return r.body;
+};
+const refused = async (status, token, method, path, body) => {
+  const r = await call(token, method, path, body);
+  assert.equal(r.status, status, `${method} ${path} should be refused with ${status}: ${JSON.stringify(r.body).slice(0, 200)}`);
+  return r.body.error;
+};
+const strip = (x) => JSON.parse(JSON.stringify(x, (k, v) => (k === 'stats' || k === 'points' || (Array.isArray(v) && !v.length && (k === 'withdrawn' || k === 'joined')) ? undefined : v)));
+const id = (n) => `${run}-${n}`;
+
+// --- accounts
+assert.equal((await call(null, 'GET', '/api/state')).status, 401); ok('no login, no ladder');
+const admin = await must(null, 'POST', '/api/register', { email: 'Admin@Test.local', password: 'secret-admin' });
+assert.equal(admin.account.email, 'admin@test.local');
+const u1 = await must(null, 'POST', '/api/register', { email: `one-${run}@test.local`, password: 'secret-one' });
+const u2 = await must(null, 'POST', '/api/register', { email: `two-${run}@test.local`, password: 'secret-two' });
+await refused(409, null, 'POST', '/api/register', { email: `one-${run}@test.local`, password: 'something-else' });
+await refused(400, null, 'POST', '/api/register', { email: `x-${run}@test.local`, password: '123' });
+await refused(401, null, 'POST', '/api/login', { email: `one-${run}@test.local`, password: 'wrong' });
+const again = await must(null, 'POST', '/api/login', { email: ` ONE-${run}@test.local `, password: 'secret-one' });
+assert.equal(again.account.uid, u1.account.uid); ok('register, log in, wrong password, same email twice');
+await must(again.token, 'POST', '/api/logout');
+assert.equal((await call(again.token, 'GET', '/api/me')).status, 401); ok('log out ends that login only');
+assert.equal((await must(u1.token, 'GET', '/api/me')).account.uid, u1.account.uid);
+
+let state = await must(admin.token, 'GET', '/api/state');
+assert.equal(state.admin, true);
+assert.equal((await must(u1.token, 'GET', '/api/state')).admin, false); ok('admin by email list');
+const before = state.players.length;
+
+// --- players
+const P = (n, start, extra = {}) => ({ id: id(n), name: `${n} ${run}`, start, side: 'Both', away: false, ...extra });
+await refused(403, u1.token, 'POST', '/api/changes', { players: { set: [P('Other', 2)] } });
+state = await must(u1.token, 'POST', '/api/changes', { players: { set: [{ ...P('One', 3), id: u1.account.uid, uid: u1.account.uid }] } });
+const me1 = state.players.find((p) => p.id === u1.account.uid);
+assert.deepEqual(me1.stats, { rating: 1500, rank: 'Platinum', played: 0, wins: 0, draws: 0, losses: 0 });
+assert.equal(me1.by, u1.account.uid); ok('own profile, with its starting rating; nobody else\'s');
+state = await must(admin.token, 'POST', '/api/changes', { players: { set: [P('Ali', 3), P('Bob', 2), P('Cam', 2), P('Dan', 1), P('Eve', 1), P('Fay', 2), P('Gus', 1)] } });
+assert.equal(state.players.length, before + 8);
+await refused(400, admin.token, 'POST', '/api/changes', { players: { set: [{ ...P('Ali', 1), id: id('dup') }] } }); ok('admin adds players; no two with one name');
+// that's me
+const ali = state.players.find((p) => p.id === id('Ali'));
+await refused(403, u2.token, 'POST', '/api/changes', { players: { set: [{ ...ali, uid: u2.account.uid, name: 'Hacked' }] } });
+state = await must(u2.token, 'POST', '/api/changes', { players: { set: [{ ...ali, uid: u2.account.uid }] } });
+assert.equal(state.players.find((p) => p.id === id('Ali')).uid, u2.account.uid);
+await refused(403, u1.token, 'POST', '/api/changes', { players: { set: [{ ...ali, uid: u1.account.uid }] } });
+state = await must(u2.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Ali')), side: 'Left' }] } });
+assert.equal(state.players.find((p) => p.id === id('Ali')).side, 'Left');
+await refused(403, u2.token, 'POST', '/api/changes', { players: { set: [{ ...state.players.find((p) => p.id === id('Bob')), side: 'Left' }] } }); ok('"that\'s me": take a free profile, edit only your own');
+
+// --- a match
+const M = (n, a, b, extra = {}) => ({ id: id(n), a, b, format: 'g5', ranked: true, at: Date.now(), history: '', score: null, doneSeq: null, doneAt: null, ...extra });
+const m1 = M('m1', [u1.account.uid, id('Dan')], [id('Bob'), id('Cam')]);
+state = await must(u1.token, 'POST', '/api/changes', { matches: { set: [m1] } });
+let saved = state.matches.find((m) => m.id === m1.id);
+assert.deepEqual(strip(saved), { ...m1, by: u1.account.uid }); ok('a planned match comes back exactly');
+const done = { ...m1, score: [[3, 1]], doneSeq: Date.now(), doneAt: Date.now() };
+await refused(403, u2.token, 'POST', '/api/changes', { matches: { set: [done] } });
+state = await must(u1.token, 'POST', '/api/changes', { matches: { set: [done] } });
+saved = state.matches.find((m) => m.id === m1.id);
+const local = engine.withStats({ players: state.players, matches: state.matches, settings: state.settings });
+assert.deepEqual(saved.points, local.matches.find((m) => m.id === m1.id).points);
+assert.equal(Object.values(saved.points).reduce((x, y) => x + y, 0), 0);
+for (const p of state.players) assert.deepEqual(p.stats, local.players.find((x) => x.id === p.id).stats);
+assert.ok(state.players.find((p) => p.id === u1.account.uid).stats.rating > 1500);
+assert.equal(state.players.find((p) => p.id === id('Bob')).stats.losses, 1); ok('a result: only its creator saves it; the server\'s ratings and points equal the app\'s own calculation');
+const fresh = await must(u2.token, 'GET', '/api/state');
+assert.deepEqual(fresh.matches, state.matches); assert.deepEqual(fresh.players, state.players); ok('what was saved is what is read back from the tables');
+assert.deepEqual(await must(u2.token, 'GET', `/api/state?v=${fresh.version}`), { same: true, version: fresh.version }); ok('nothing new: a one-line answer');
+
+// --- settings change the ladder
+await refused(403, u1.token, 'POST', '/api/changes', { settings: { ...state.settings, scoreCounts: true } });
+const ratingBefore = state.players.find((p) => p.id === u1.account.uid).stats.rating;
+state = await must(admin.token, 'POST', '/api/changes', { settings: { ...state.settings, scoreCounts: true, maxPoints: { g3: 30, g5: 80, g7: 55, g9: 70 } } });
+assert.equal(state.settings.scoreCounts, true); assert.equal(state.settings.maxPoints.g5, 80);
+assert.notEqual(state.players.find((p) => p.id === u1.account.uid).stats.rating, ratingBefore);
+const local2 = engine.withStats({ players: state.players, matches: state.matches, settings: state.settings });
+for (const p of state.players) assert.deepEqual(p.stats, local2.players.find((x) => x.id === p.id).stats); ok('admin changes the rules; every rating is worked out again');
+
+// --- undo
+state = await must(u1.token, 'POST', '/api/changes', { matches: { set: [m1] } });
+assert.equal(state.players.find((p) => p.id === u1.account.uid).stats.rating, 1500);
+assert.equal('points' in state.matches.find((m) => m.id === m1.id), false); ok('undo a result: ratings go back');
+
+// --- tournaments, with the app's own draw
+const ratingsOf = (s) => engine.computeLadder(s).ratings;
+let n = 0;
+const newId = () => id(`x${++n}`);
+for (const [format, perSide, ids] of [['americano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve', 'Fay', 'Gus']], ['mexicano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']], ['robin', 1, ['Ali', 'Bob', 'Cam', 'Dan']], ['knockout', 1, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']]]) {
+  const config = { name: `${format} ${run}`, perSide, format, matchFormat: 'g3', courts: 2, playerIds: ids.map(id), ranked: true, rounds: 3, mode: 'mix', pairing: 'balanced' };
+  const built = engine.buildTournament(config, ratingsOf(state), newId, Date.now());
+  let data = engine.syncTournaments({ ...state, tournaments: [...state.tournaments, built.tournament], matches: [...state.matches, ...built.matches], seq: 0, meId: null, version: 1 }, ratingsOf(state), newId, Date.now());
+  const t = data.tournaments.find((x) => x.id === built.tournament.id);
+  const mine = data.matches.filter((m) => m.tournamentId === t.id);
+  state = await must(u1.token, 'POST', '/api/changes', { tournaments: { set: [t] }, matches: { set: mine } });
+  const back = state.tournaments.find((x) => x.id === t.id);
+  assert.deepEqual(strip(back), strip({ ...t, by: u1.account.uid }), `${format} tournament`);
+  for (const m of mine) assert.deepEqual(strip(state.matches.find((x) => x.id === m.id)), strip({ ...m, by: u1.account.uid }), `${format} match`);
+  // play the first match, then let the app draw what follows
+  const first = mine.find((m) => m.a.every(Boolean) && m.b.every(Boolean));
+  const played = { ...first, score: [[2, 0]], doneSeq: Date.now(), doneAt: Date.now() };
+  await refused(403, u2.token, 'POST', '/api/changes', { matches: { set: [played] } });
+  data = engine.syncTournaments({ ...state, matches: state.matches.map((m) => (m.id === played.id ? played : m)), seq: 0, meId: null, version: 1 }, ratingsOf(state), newId, Date.now());
+  const changed = data.matches.filter((m) => m.tournamentId === t.id);
+  state = await must(u1.token, 'POST', '/api/changes', { tournaments: { set: [data.tournaments.find((x) => x.id === t.id)] }, matches: { set: changed } });
+  assert.deepEqual(strip(state.tournaments.find((x) => x.id === t.id)), strip({ ...data.tournaments.find((x) => x.id === t.id), by: u1.account.uid }));
+  assert.equal(state.matches.find((m) => m.id === played.id).points !== undefined, true);
+  if (format === 'americano') {
+    const out = engine.withdrawPlayer({ ...state, seq: 0, meId: null, version: 1 }, t.id, id('Gus'), ratingsOf(state), newId, Date.now());
+    assert.equal(typeof out, 'object', String(out));
+    const sent = engine.syncTournaments(out, ratingsOf(state), newId, Date.now());
+    const keep = new Set(sent.matches.map((m) => m.id));
+    state = await must(u1.token, 'POST', '/api/changes', {
+      tournaments: { set: [sent.tournaments.find((x) => x.id === t.id)] },
+      matches: { set: sent.matches.filter((m) => m.tournamentId === t.id), del: state.matches.filter((m) => !keep.has(m.id)).map((m) => m.id) },
+    });
+    assert.deepEqual(state.tournaments.find((x) => x.id === t.id).withdrawn, [id('Gus')]);
+    assert.deepEqual(strip(state.tournaments.find((x) => x.id === t.id)), strip({ ...sent.tournaments.find((x) => x.id === t.id), by: u1.account.uid }));
+    assert.equal(state.matches.filter((m) => m.tournamentId === t.id).length, sent.matches.filter((m) => m.tournamentId === t.id).length);
+  }
+  ok(`${format}: draw, result, next draw all come back exactly`);
+}
+const check = engine.withStats({ players: state.players, matches: state.matches, settings: state.settings });
+for (const p of state.players) assert.deepEqual(p.stats, check.players.find((x) => x.id === p.id).stats);
+for (const m of state.matches) assert.deepEqual(m.points, check.matches.find((x) => x.id === m.id).points); ok('after four tournaments the saved ladder equals a full replay');
+
+// --- deleting
+await refused(400, admin.token, 'POST', '/api/changes', { players: { del: [id('Bob')] } });
+const anyT = state.tournaments.find((t) => t.name === `robin ${run}`);
+await refused(403, u2.token, 'POST', '/api/changes', { tournaments: { del: [anyT.id] } });
+state = await must(admin.token, 'POST', '/api/changes', { tournaments: { del: [anyT.id] } });
+assert.equal(state.matches.some((m) => m.tournamentId === anyT.id), false);
+const check2 = engine.withStats({ players: state.players, matches: state.matches, settings: state.settings });
+for (const p of state.players) assert.deepEqual(p.stats, check2.players.find((x) => x.id === p.id).stats); ok('a player with matches stays; a deleted tournament takes its matches and their points with it');
+state = await must(admin.token, 'POST', '/api/changes', { players: { set: [P('Tmp', 1)] } });
+state = await must(admin.token, 'POST', '/api/changes', { players: { del: [id('Tmp')] } });
+assert.equal(state.players.some((p) => p.id === id('Tmp')), false); ok('a player without matches can be deleted');
+
+// --- photos
+const pic = 'data:image/jpeg;base64,' + 'A'.repeat(2000);
+await refused(403, u1.token, 'PUT', `/api/photo/${id('Bob')}`, { data: pic });
+const stamp = state.photoStamp;
+await must(admin.token, 'PUT', `/api/photo/${id('Bob')}`, { data: pic });
+state = await must(u1.token, 'GET', '/api/state');
+assert.notEqual(state.photoStamp, stamp);
+assert.equal((await must(u1.token, 'GET', '/api/photos')).photos[id('Bob')], pic);
+await must(admin.token, 'PUT', `/api/photo/${id('Bob')}`, { data: null });
+assert.equal(id('Bob') in (await must(u1.token, 'GET', '/api/photos')).photos, false); ok('photos: admin only, everyone sees them');
+
+// --- admin makes an account, and resets a password
+await refused(403, u1.token, 'POST', '/api/account', { email: `made-${run}@test.local`, password: 'made-pass' });
+const made = await must(admin.token, 'POST', '/api/account', { email: `made-${run}@test.local`, password: 'made-pass' });
+assert.equal(made.existed, false);
+assert.equal((await must(null, 'POST', '/api/login', { email: `made-${run}@test.local`, password: 'made-pass' })).account.uid, made.uid);
+assert.equal((await must(admin.token, 'POST', '/api/account', { email: `two-${run}@test.local`, password: 'new-pass-2' })).existed, true);
+assert.equal((await call(u2.token, 'GET', '/api/me')).status, 401);
+await refused(401, null, 'POST', '/api/login', { email: `two-${run}@test.local`, password: 'secret-two' });
+await must(null, 'POST', '/api/login', { email: `two-${run}@test.local`, password: 'new-pass-2' }); ok('admin makes an account and sets a new password');
+
+// --- two people save at the same moment
+const v = (await must(admin.token, 'GET', '/api/state')).version;
+const both = await Promise.all([
+  call(admin.token, 'POST', '/api/changes', { players: { set: [P('Same1', 1)] } }),
+  call(admin.token, 'POST', '/api/changes', { players: { set: [P('Same2', 1)] } }),
+  call(u1.token, 'POST', '/api/changes', { matches: { set: [M('same3', [u1.account.uid], [id('Dan')])] } }),
+]);
+assert.deepEqual(both.map((r) => r.status), [200, 200, 200]);
+state = await must(admin.token, 'GET', '/api/state');
+assert.equal(state.version, v + 3);
+assert.equal(state.players.filter((p) => p.name.startsWith('Same')).length, 2);
+assert.equal(state.matches.some((m) => m.id === id('same3')), true); ok('three saves at once: none is lost');
+
+console.log(`\nAll ${passed} checks passed.`);

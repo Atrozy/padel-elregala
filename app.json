@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "Padel Elregala",
+    "slug": "padel-ladder",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/images/icon.png",
+    "scheme": "padelladder",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.padelladder.app"
+    },
+    "android": {
+      "package": "com.padelladder.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#0E1A33",
+        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#0E1A33",
+          "image": "./assets/images/splash-icon.png",
+          "imageWidth": 120
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Padel Elregala uses your photos so you can add a face photo to a player.",
+          "cameraPermission": "Padel Elregala uses the camera so you can take a face photo of a player.",
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "experiments": {
+      "reactCompiler": true
+    }
+  }
+}
