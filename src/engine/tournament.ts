@@ -1,5 +1,5 @@
 import { CHANGEOVER_MINUTES, FORMATS, isPointsFormat } from './constants';
-import { bracket, groupRound, makeTeams, mexicanoRound, partnerOnce, partnerRest, roundRobin, type DrawRound } from './draws';
+import { americano, bracket, groupRound, makeTeams, mexicanoRound, partnerOnce, partnerRest, roundRobin, type DrawRound } from './draws';
 import { isDone } from './rating';
 import { makeRng } from './rng';
 import { winnerOf } from './scoring';
@@ -37,6 +37,21 @@ export const TOURNAMENT_FORMATS: Record<TournamentFormat, { name: string; about:
 };
 
 const isMixing = (f: TournamentFormat) => f === 'americano' || f === 'mexicano' || f === 'stars';
+/** An Americano where you partner only players near your level. */
+export const isNear = (t: { format: TournamentFormat; mode?: AmericanoMode }): boolean => t.format === 'americano' && (t.mode === 'half' || t.mode === 'little');
+/**
+ * Americano with less mixing: how many matches each player gets, how far apart partners can be on the
+ * list by rating, and how many rounds that takes. Half = about half of the others, little = about a third.
+ */
+export function nearPlan(players: number, courts: number, mode: AmericanoMode): { target: number; reach: number; rounds: number } {
+  const target = Math.max(3, Math.ceil((players - 1) / (mode === 'little' ? 3 : 2)));
+  const c = Math.max(1, Math.min(courts, players >> 2));
+  return { target, reach: Math.max(2, target - 1), rounds: Math.ceil((target * players) / (c * 4)) };
+}
+const nearDraw = (ids: string[], courts: number, mode: AmericanoMode, ratings: RatingOnly, seed: number, rounds?: number): DrawRound[] => {
+  const p = nearPlan(ids.length, courts, mode);
+  return americano(ids, courts, rounds ?? p.rounds, mode, ratings, makeRng(seed), p.reach);
+};
 /** Drawn one round at a time, from the results so far. */
 const byRound = (f: TournamentFormat) => f === 'mexicano' || f === 'stars';
 
@@ -179,6 +194,7 @@ function knockoutSlots(stages: Stage[], courts: number): { slots: Slotted[]; tot
 }
 
 function drawFor(c: TournamentConfig, ratings: RatingOnly): DrawRound[] {
+  if (isNear(c)) return nearDraw(c.playerIds, c.courts, c.mode, ratings, c.seed);
   if (c.format === 'americano') return partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed), c.fair).rounds;
   if (c.format === 'mexicano')
     return [mexicanoRound(c.playerIds, c.courts, (id) => ratings[id].rating, {}, {}, makeRng(c.seed))];
@@ -192,7 +208,7 @@ export function planTournament(c: TournamentConfig, ratings: RatingOnly): Plan {
   const n = c.playerIds.length;
   const perRound = FORMATS[c.matchFormat].minutes + CHANGEOVER_MINUTES;
   if (c.format === 'americano') {
-    const made = partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed), c.fair);
+    const made = isNear(c) ? { rounds: nearDraw(c.playerIds, c.courts, c.mode, ratings, c.seed), repeats: 0 } : partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed), c.fair);
     const counts: Record<string, number> = Object.fromEntries(c.playerIds.map((i) => [i, 0]));
     for (const r of made.rounds) for (const m of r.matches) for (const i of [...m.a, ...m.b]) counts[i]++;
     const played = Object.values(counts);
@@ -464,7 +480,9 @@ function redraw(
   if (t.format === 'americano') {
     const had: [string, string][] = [];
     for (const m of mine) if (!gone.has(m.id)) for (const s of [m.a, m.b]) if (s[0] && s[1]) had.push([s[0], s[1]]);
-    const draw = partnerRest(active, t.courts, ratings, makeRng((t.seed ?? 1) + (next.withdrawn?.length ?? 0) * 7919 + (next.joined?.length ?? 0) * 104729), had, t.fair);
+    const left = Math.max(1, (t.totalRounds ?? t.rounds.length) - rounds.length);
+    const seedNow = (t.seed ?? 1) + (next.withdrawn?.length ?? 0) * 7919 + (next.joined?.length ?? 0) * 104729;
+    const draw = isNear(t) && active.length >= 4 ? { rounds: nearDraw(active, t.courts, t.mode!, ratings, seedNow, left) } : partnerRest(active, t.courts, ratings, makeRng((t.seed ?? 1) + (next.withdrawn?.length ?? 0) * 7919 + (next.joined?.length ?? 0) * 104729), had, t.fair);
     const perRoundMs = (FORMATS[t.matchFormat].minutes + CHANGEOVER_MINUTES) * 60000;
     draw.rounds.forEach((r, n) => rounds.push(toRound(r, rounds.length, next, added, newId, now + n * perRoundMs)));
     next.totalRounds = rounds.length;
@@ -511,10 +529,15 @@ export type StandingRow = {
   pointsAgainst: number;
   diff: number;
   average: number; // points per match
+  /** Americano with less mixing: the level this player played at (see `standings`). */
+  level?: number;
 };
 
 /** Standings. Americano and Mexicano: by average points per match, so resting costs nothing. Round robin: wins, then difference. */
-export function standings(t: Tournament, matches: Match[]): StandingRow[] {
+/** How far results can move a player's level above or below their rating. */
+const LEVEL_SWING = 200;
+
+export function standings(t: Tournament, matches: Match[], ratings?: RatingOnly): StandingRow[] {
   const mixing = isMixing(t.format);
   const sides: string[][] = mixing ? t.playerIds.map((i) => [i]) : (t.teams ?? []);
   const rows = new Map<string, StandingRow>(
@@ -540,12 +563,33 @@ export function standings(t: Tournament, matches: Match[]): StandingRow[] {
   }
   const list = [...rows.values()];
   for (const r of list) { r.diff = r.pointsFor - r.pointsAgainst; r.average = r.played ? r.pointsFor / r.played : 0; }
+  // Less mixing: players meet different opponents, so points alone would favour whoever plays the weakest
+  // matches. The table goes by level instead: the player's rating, moved by how much better or worse than
+  // expected they did. Expected is the share of games the ratings predict for the match; doing exactly as
+  // expected changes nothing. The most a level can move is LEVEL_SWING for doing far better in every match,
+  // so a silver who wins everything climbs towards gold, but does not pass a platinum who played to their level.
+  const near = isNear(t) && !!ratings;
+  if (near) {
+    const sum = new Map<string, number>();
+    const q = (i: string | null) => (i && ratings![i] ? ratings![i].rating : 0);
+    for (const m of matches) {
+      if (m.tournamentId !== t.id || !isDone(m)) continue;
+      const totals = [m.score.reduce((s, x) => s + x[0], 0), m.score.reduce((s, x) => s + x[1], 0)];
+      const all = totals[0] + totals[1];
+      const gap = q(m.a[0]) + q(m.a[1]) - q(m.b[0]) - q(m.b[1]);
+      const expected = Math.max(-1, Math.min(1, gap / 300));
+      const share = all ? (totals[0] - totals[1]) / all : 0;
+      for (const i of m.a) if (i) sum.set(i, (sum.get(i) ?? 0) + share - expected);
+      for (const i of m.b) if (i) sum.set(i, (sum.get(i) ?? 0) - share + expected);
+    }
+    for (const r of list) if (r.played) r.level = Math.round(q(r.ids[0]) + (LEVEL_SWING * (sum.get(r.ids[0]) ?? 0)) / 2 / r.played); // share - expected runs from -2 to 2
+  }
   const order = new Map(sides.map((ids, i) => [ids[0], i]));
   const tie = (x: StandingRow, y: StandingRow) => order.get(x.ids[0])! - order.get(y.ids[0])!;
   // Players who left are listed after those still playing.
   const left = (r: StandingRow) => (t.withdrawn?.includes(r.ids[0]) ? 1 : 0);
   return mixing
-    ? list.sort((x, y) => left(x) - left(y) || y.average - x.average || y.wins - x.wins || y.diff - x.diff || tie(x, y))
+    ? list.sort((x, y) => left(x) - left(y) || (near ? (y.played ? 1 : 0) - (x.played ? 1 : 0) || (y.level ?? 0) - (x.level ?? 0) : 0) || y.average - x.average || y.wins - x.wins || y.diff - x.diff || tie(x, y))
     : list.sort((x, y) => y.wins - x.wins || y.diff - x.diff || y.pointsFor - x.pointsFor || tie(x, y));
 }
 
@@ -566,7 +610,7 @@ export function tournamentProgress(t: Tournament, matches: Match[]): { done: num
 }
 
 /** The winning player or side once everything is played, otherwise null. */
-export function tournamentWinner(t: Tournament, matches: Match[]): string[] | null {
+export function tournamentWinner(t: Tournament, matches: Match[], ratings?: RatingOnly): string[] | null {
   const { done, total } = tournamentProgress(t, matches);
   if (!total || done < total) return null;
   if (t.format === 'knockout') {
@@ -575,7 +619,7 @@ export function tournamentWinner(t: Tournament, matches: Match[]): string[] | nu
     if ('bye' in final) return final.bye;
     return winnersOf(matches.find((m) => m.id === final.matchId));
   }
-  const rows = standings(t, matches);
+  const rows = standings(t, matches, ratings);
   // Two groups: the winner is the best of group 1.
   if (t.format === 'stars') return rows.find((r) => t.playerIds.indexOf(r.ids[0]) < (t.top ?? 0))?.ids ?? null;
   return rows[0]?.ids ?? null;

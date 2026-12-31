@@ -6,7 +6,7 @@ import { Avatar } from '@/components/Avatar';
 import { Icon } from '@/components/icons';
 import { Button, Card, Field, Header, Screen, SectionTitle, Segmented, Stepper, T } from '@/components/ui';
 import {
-  FORMATS, FORMAT_ORDER, TIERS, TOURNAMENT_FORMATS, defaultRounds, groupSizes, planTournament, starRounds,
+  FORMATS, FORMAT_ORDER, TIERS, TOURNAMENT_FORMATS, defaultRounds, groupSizes, nearPlan, planTournament, starRounds,
   type AmericanoMode, type Fairness, type Format, type Pairing, type TournamentConfig, type TournamentFormat,
 } from '@/engine';
 import { useData, useLadder, useStore } from '@/store';
@@ -27,7 +27,7 @@ export default function NewTournament() {
   const [matchFormat, setMatchFormat] = useState<Format>('g5');
   const [courts, setCourts] = useState(2);
   const [rounds, setRounds] = useState<number | null>(null);
-  const mode: AmericanoMode = 'mix';
+  const [mode, setMode] = useState<AmericanoMode>('mix');
   const [pairing, setPairing] = useState<Pairing>('balanced');
   const [fair, setFair] = useState<Fairness>('total');
   const [stars, setStars] = useState(3);
@@ -52,7 +52,7 @@ export default function NewTournament() {
     name: name.trim() || autoName, format, perSide: side, matchFormat: length, courts, playerIds: picked, ranked,
     rounds: roundCount, mode, fair, pairing, seed, stars: starCount, top: top ?? undefined,
   };
-  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, side, length, courts, picked, roundCount, pairing, fair, starCount, top, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, mode, side, length, courts, picked, roundCount, pairing, fair, starCount, top, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const available = data.players.filter((p) => !p.away).sort((x, y) => ladder.ratings[y.id].rating - ladder.ratings[x.id].rating);
   const toggle = (id: string) => setPicked((old) => (old.includes(id) ? old.filter((i) => i !== id) : [...old, id]));
@@ -119,6 +119,21 @@ export default function NewTournament() {
         )}
 
         {format === 'americano' && (
+          <>
+            <SectionTitle>Mixing</SectionTitle>
+            <Segmented
+              value={mode} onChange={setMode}
+              options={[{ value: 'mix', label: 'Everyone' }, { value: 'half', label: 'Half' }, { value: 'little', label: 'Little' }]}
+            />
+            <T v="small" color={t.sub} style={{ marginTop: 6 }}>
+              {mode === 'mix'
+                ? 'You partner every other player once.'
+                : `You partner only players near your own level: at most ${nearPlan(Math.max(4, picked.length), courts, mode).reach} places away on the ladder, about ${nearPlan(Math.max(4, picked.length), courts, mode).target} matches each. The table goes by level: your rating, moved by how much better or worse than expected you play.`}
+            </T>
+          </>
+        )}
+
+        {format === 'americano' && mode === 'mix' && (
           <>
             <SectionTitle>Fair matches</SectionTitle>
             <Segmented
@@ -190,7 +205,7 @@ export default function NewTournament() {
               ? planLine('Byes in the first round', plan.byes ? `${plan.byes}, to the top seeds` : 'None')
               : planLine('Resting each round', plan.restingPerRound ? `${plan.restingPerRound} player${plan.restingPerRound === 1 ? '' : 's'}` : 'Nobody')}
             {planLine('Matches per player', plan.perPlayerMin === plan.perPlayerMax ? String(plan.perPlayerMin) : `${plan.perPlayerMin} to ${plan.perPlayerMax}`)}
-            {format === 'americano' && planLine('Partners', 'Everyone with everyone')}
+            {format === 'americano' && planLine('Partners', mode === 'mix' ? 'Everyone with everyone' : 'Players near your level')}
             {groups && picked.length >= 8 && planLine('Group 1', available.filter((p) => picked.includes(p.id)).slice(0, sizes.top).map((p) => p.name).join(', '))}
             {groups && picked.length >= 8 && planLine('Group 2', `${picked.length - sizes.top} players`)}
             {planLine('About', timeText(plan.minutes))}

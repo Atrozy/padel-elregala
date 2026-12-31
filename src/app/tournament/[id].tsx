@@ -8,7 +8,7 @@ import { Icon } from '@/components/icons';
 import { MatchRow, useTeamName } from '@/components/MatchRow';
 import { ResultEntry } from '@/components/ResultEntry';
 import { Button, Card, Empty, Header, IconButton, ProgressBar, Screen, SectionTitle, Segmented, Sheet, T, Tag, signed } from '@/components/ui';
-import { FORMATS, TOURNAMENT_FORMATS, activePlayers, addPlayer, isDone, isPointsFormat, isStarMatch, stageName, standings, tournamentProgress, tournamentWinner } from '@/engine';
+import { FORMATS, TOURNAMENT_FORMATS, activePlayers, addPlayer, isDone, isNear, isPointsFormat, isStarMatch, stageName, standings, tournamentProgress, tournamentWinner } from '@/engine';
 import { useData, useLadder, usePlayerMap, usePermissions, useStore } from '@/store';
 import { fonts, useTheme } from '@/theme';
 
@@ -41,11 +41,11 @@ export default function TournamentScreen() {
 
   const byId = new Map(data.matches.map((m) => [m.id, m]));
   const { done, total } = tournamentProgress(x, data.matches);
-  const winner = tournamentWinner(x, data.matches);
+  const winner = tournamentWinner(x, data.matches, ladder.ratings);
   const knockout = x.format === 'knockout';
   const mixing = x.format === 'americano' || x.format === 'mexicano' || x.format === 'stars';
   const groups = x.format === 'stars';
-  const rows = knockout ? [] : standings(x, data.matches);
+  const rows = knockout ? [] : standings(x, data.matches, ladder.ratings);
   const names = (ids: string[]) => ids.map((i) => players[i]?.name ?? 'Gone').join(' & ');
   const unit = isPointsFormat(x.matchFormat) ? 'Pts' : 'Games';
   const roundsLeft = x.format === 'mexicano' || groups ? (x.totalRounds ?? 0) - x.rounds.length : 0;
@@ -190,7 +190,7 @@ export default function TournamentScreen() {
               <T v="label" color={t.sub} style={{ width: 34, textAlign: 'center' }}>P</T>
               <T v="label" color={t.sub} style={{ width: 34, textAlign: 'center' }}>W</T>
               <T v="label" color={t.sub} style={{ width: 46, textAlign: 'center' }}>+/−</T>
-              <T v="label" color={t.sub} style={{ width: 52, textAlign: 'right' }}>{mixing ? 'Avg' : unit}</T>
+              <T v="label" color={t.sub} style={{ width: 52, textAlign: 'right' }}>{isNear(x) ? 'Level' : mixing ? 'Avg' : unit}</T>
             </View>
             {(groups ? [rows.filter((r) => x.playerIds.indexOf(r.ids[0]) < (x.top ?? 0)), rows.filter((r) => x.playerIds.indexOf(r.ids[0]) >= (x.top ?? 0))] : [rows]).map((list, g) => (
               <View key={g}>
@@ -209,14 +209,14 @@ export default function TournamentScreen() {
                 <T style={{ width: 34, textAlign: 'center' }} maxFontSizeMultiplier={1.2}>{row.wins}</T>
                 <T style={{ width: 46, textAlign: 'center' }} maxFontSizeMultiplier={1.2} color={row.diff > 0 ? t.good : row.diff < 0 ? t.bad : t.sub}>{signed(row.diff)}</T>
                 <T maxFontSizeMultiplier={1.2} style={{ width: 52, textAlign: 'right', fontFamily: fonts.head, fontSize: 19 }}>
-                  {mixing ? (row.played ? row.average.toFixed(1) : '–') : row.pointsFor}
+                  {isNear(x) ? (row.played ? String(row.level ?? 0) : '–') : mixing ? (row.played ? row.average.toFixed(1) : '–') : row.pointsFor}
                 </T>
               </View>
             ))}
               </View>
             ))}
             <T v="small" color={t.sub} style={{ marginTop: 10 }}>
-              {groups ? 'Each group has its own table. A star match counts in the table of everyone who played it. ' : ''}{mixing ? 'Sorted by average points per match, so resting costs nothing.' : 'Sorted by wins, then by the difference.'}
+              {groups ? 'Each group has its own table. A star match counts in the table of everyone who played it. ' : ''}{isNear(x) ? 'Sorted by level: your rating, moved up or down by how much better or worse than expected you did in each match. Winning matches you were expected to win changes little. ' : mixing ? 'Sorted by average points per match, so resting costs nothing.' : 'Sorted by wins, then by the difference.'}
             </T>
           </View>
         )}

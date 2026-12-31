@@ -32,7 +32,7 @@ export default function TournamentsScreen() {
         )}
         {list.map((x) => {
           const { done, total } = tournamentProgress(x, data.matches);
-          const winner = tournamentWinner(x, data.matches);
+          const winner = tournamentWinner(x, data.matches, ladder.ratings);
           return (
             <Card key={x.id} onPress={() => router.push(`/tournament/${x.id}`)} style={{ gap: 8 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

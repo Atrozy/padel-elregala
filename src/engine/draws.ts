@@ -23,9 +23,12 @@ const key = (a: string, b: string): string => (a < b ? a + '|' + b : b + '|' + a
 
 /** Americano: a new partner every round. Works with any number of players from 4 up. */
 export function americano(
-  ids: string[], courts: number, rounds: number, mode: AmericanoMode, ratings: RatingOnly, rnd: Rng,
+  ids: string[], courts: number, rounds: number, mode: AmericanoMode, ratings: RatingOnly, rnd: Rng, reach?: number,
 ): DrawRound[] {
   const c = Math.min(courts, ids.length >> 2);
+  // `reach`: partners are at most this many places apart when the players are lined up by rating.
+  const place = new Map(ids.slice().sort((x, y) => ratings[y].rating - ratings[x].rating).map((i, n) => [i, n]));
+  const far = (x: string, y: string) => (reach ? Math.max(0, Math.abs(place.get(x)! - place.get(y)!) - reach) : 0);
   const partnered: Record<string, number> = {};
   const opposed: Record<string, number> = {};
   const played: Record<string, number> = {};
@@ -37,7 +40,8 @@ export function americano(
     let s = 0;
     for (const k of [key(a, b), key(x, y)]) { const n = partnered[k] || 0; s += 60 * n * (n + 1); }
     for (const k of [key(a, x), key(a, y), key(b, x), key(b, y)]) { const n = opposed[k] || 0; s += 7 * n * (n + 1); }
-    const spread = mode === 'close' ? (Math.max(...q) - Math.min(...q)) / 6 : 0;
+    const spread = mode !== 'mix' ? (Math.max(...q) - Math.min(...q)) / 6 : 0;
+    s += 5000 * (far(a, b) + far(x, y));
     return Math.round((s + Math.abs(q[0] + q[1] - q[2] - q[3]) / 40 + spread) * 100);
   };
   for (let r = 0; r < rounds; r++) {

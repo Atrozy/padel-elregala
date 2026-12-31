@@ -48,7 +48,8 @@ export type Match = {
 
 /** 'stars': two groups by level, one set of courts each, and star matches where the best of group 2 plays up. */
 export type TournamentFormat = 'americano' | 'mexicano' | 'stars' | 'robin' | 'knockout';
-export type AmericanoMode = 'mix' | 'close';
+/** 'half' and 'little': you partner only the players near your own level (see `nearPlan`). */
+export type AmericanoMode = 'mix' | 'close' | 'half' | 'little';
 export type Pairing = 'balanced' | 'close' | 'pick';
 /** How an Americano picks opponents: the smallest gaps added up, or the biggest single gap kept as small as possible. */
 export type Fairness = 'total' | 'worst';
