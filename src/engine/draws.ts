@@ -95,6 +95,47 @@ export function mexicanoRound(
   };
 }
 
+/**
+ * One round inside a group: who plays goes by turns, then the pairs are the closest the ratings allow, with a
+ * new partner where possible. `guest` is a player from outside the group who must play, on the first court,
+ * with the strongest of the three group players on that court.
+ */
+export function groupRound(
+  ids: string[], courts: number, ratings: RatingOnly, played: Record<string, number>, rested: Record<string, boolean>,
+  had: [string, string][], rnd: Rng, firstCourt = 1, guest?: string,
+): DrawRound {
+  const extra = guest ? 1 : 0;
+  const c = Math.min(courts, (ids.length + extra) >> 2);
+  if (c < 1) return { matches: [], resting: ids.slice() };
+  const on = takeTurns(ids, c * 4 - extra, played, rested, rnd);
+  const partnered: Record<string, number> = {};
+  for (const [a, b] of had) partnered[key(a, b)] = (partnered[key(a, b)] || 0) + 1;
+  const q = (i: string) => ratings[i]?.rating ?? 0;
+  const pairs = (g: string[]): { a: string[]; b: string[]; cost: number } => {
+    let options: [string[], string[]][] = [[[g[0], g[1]], [g[2], g[3]]], [[g[0], g[2]], [g[1], g[3]]], [[g[0], g[3]], [g[1], g[2]]]];
+    if (guest && g.includes(guest)) {
+      const best = g.filter((i) => i !== guest).sort((x, y) => q(y) - q(x))[0];
+      options = options.filter(([x, y]) => [x, y].some((s) => s.includes(guest) && s.includes(best)));
+    }
+    return options
+      .map(([a, b]) => ({ a, b, cost: Math.abs(q(a[0]) + q(a[1]) - q(b[0]) - q(b[1])) + 300 * ((partnered[key(a[0], a[1])] || 0) + (partnered[key(b[0], b[1])] || 0)) }))
+      .sort((x, y) => x.cost - y.cost)[0];
+  };
+  let best: { a: string[]; b: string[]; cost: number }[] = [];
+  let bestCost = Infinity;
+  for (let t = 0; t < (c === 1 ? 1 : 200); t++) {
+    const s = on.map((i) => [i, rnd()] as [string, number]).sort((x, y) => x[1] - y[1]).map((x) => x[0]);
+    if (guest) s.unshift(guest);
+    const games = Array.from({ length: c }, (_, i) => pairs(s.slice(i * 4, i * 4 + 4)));
+    const cost = games.reduce((n, g) => n + g.cost, 0);
+    if (cost < bestCost) { bestCost = cost; best = games; }
+  }
+  return {
+    matches: best.map((g, i) => ({ a: g.a, b: g.b, court: firstCourt + i })),
+    resting: ids.filter((i) => !on.includes(i)),
+  };
+}
+
 /** Fixed sides: balanced (strongest with weakest), same level (neighbours), or in the order picked. */
 export function makeTeams(ids: string[], perSide: 1 | 2, how: Pairing, ratings: RatingOnly): string[][] {
   if (perSide === 1) return ids.map((i) => [i]);

@@ -46,7 +46,8 @@ export type Match = {
   points?: Record<string, number>;
 };
 
-export type TournamentFormat = 'americano' | 'mexicano' | 'robin' | 'knockout';
+/** 'stars': two groups by level, one set of courts each, and star matches where the best of group 2 plays up. */
+export type TournamentFormat = 'americano' | 'mexicano' | 'stars' | 'robin' | 'knockout';
 export type AmericanoMode = 'mix' | 'close';
 export type Pairing = 'balanced' | 'close' | 'pick';
 /** How an Americano picks opponents: the smallest gaps added up, or the biggest single gap kept as small as possible. */
@@ -71,6 +72,10 @@ export type Tournament = {
   mode?: AmericanoMode;
   /** Americano: how opponents are picked. Missing means 'total'. */
   fair?: Fairness;
+  /** Two groups: the first `top` players of `playerIds` are group 1. */
+  top?: number;
+  /** Two groups: how many star matches are played. */
+  stars?: number;
   /** Fixed sides for round robin and knockout. */
   teams?: string[][];
   /** Seed of the draw, so the same draw can be made again. */

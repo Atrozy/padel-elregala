@@ -112,6 +112,8 @@ export async function load(db: D1Database): Promise<Snapshot | null> {
     if (typeof r.total_rounds === 'number') t.totalRounds = r.total_rounds;
     if (r.mode) t.mode = r.mode as Tournament['mode'];
     if (r.fairness === 'worst') t.fair = 'worst';
+    // Two groups is saved as format 'mexicano' with its group size: the format column only allows the four older names.
+    if (typeof r.top_group === 'number') { t.format = 'stars'; t.top = r.top_group; t.stars = typeof r.star_matches === 'number' ? r.star_matches : 0; }
     if (typeof r.seed === 'number') t.seed = r.seed;
     if (r.created_by) t.by = r.created_by as string;
     const ordered = (key: string) => members.filter((x) => x[key] != null).sort((x, y) => (x[key] as number) - (y[key] as number)).map((x) => x.player_id as string);
@@ -204,7 +206,7 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     const was = oldTournaments.get(t.id);
     oldTournaments.delete(t.id);
     if (was && same(was, t)) continue;
-    rows.tournaments.push([t.id, t.name, t.format, t.perSide, t.matchFormat, t.courts, bit(t.ranked), nil(t.mode), nil(t.seed), nil(t.totalRounds), iso(t.at), nil(t.by), t.fair === 'worst' ? 'worst' : null]);
+    rows.tournaments.push([t.id, t.name, t.format === 'stars' ? 'mexicano' : t.format, t.perSide, t.matchFormat, t.courts, bit(t.ranked), nil(t.mode), nil(t.seed), nil(t.totalRounds), iso(t.at), nil(t.by), t.fair === 'worst' ? 'worst' : null, t.format === 'stars' ? t.top ?? 0 : null, t.format === 'stars' ? t.stars ?? 0 : null]);
     if (was) gone.tournament_children.push(t.id);
     const order = (list: string[] | undefined, id: string) => { const i = (list ?? []).indexOf(id); return i < 0 ? null : i + 1; };
     [...new Set(t.playerIds)].forEach((id, i) => rows.tournament_players.push([t.id, id, i + 1, order(t.joined, id), order(t.withdrawn, id)]));
@@ -265,7 +267,7 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
 
   // Players first: matches and tournaments point at them.
   upsert('players', ['id', 'name', 'start_level', 'side', 'away', 'user_id', 'created_by', 'rating', 'rank', 'played', 'wins', 'draws', 'losses', 'created_at', 'updated_at'], ['created_at']);
-  upsert('tournaments', ['id', 'name', 'format', 'players_per_side', 'match_format', 'courts', 'ranked', 'mode', 'seed', 'total_rounds', 'started_at', 'created_by', 'fairness']);
+  upsert('tournaments', ['id', 'name', 'format', 'players_per_side', 'match_format', 'courts', 'ranked', 'mode', 'seed', 'total_rounds', 'started_at', 'created_by', 'fairness', 'top_group', 'star_matches']);
   for (const table of ['tournament_players', 'tournament_teams', 'tournament_slots']) remove(table, 'tournament_id', gone.tournament_children);
   insert('tournament_players', ['tournament_id', 'player_id', 'position', 'joined_order', 'withdrawn_order']);
   insert('tournament_teams', ['tournament_id', 'team_no', 'seat', 'player_id']);

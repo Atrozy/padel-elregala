@@ -6,7 +6,7 @@ import { Avatar } from '@/components/Avatar';
 import { Icon } from '@/components/icons';
 import { Button, Card, Field, Header, Screen, SectionTitle, Segmented, Stepper, T } from '@/components/ui';
 import {
-  FORMATS, FORMAT_ORDER, TIERS, TOURNAMENT_FORMATS, defaultRounds, planTournament,
+  FORMATS, FORMAT_ORDER, TIERS, TOURNAMENT_FORMATS, defaultRounds, groupSizes, planTournament, starRounds,
   type AmericanoMode, type Fairness, type Format, type Pairing, type TournamentConfig, type TournamentFormat,
 } from '@/engine';
 import { useData, useLadder, useStore } from '@/store';
@@ -30,24 +30,29 @@ export default function NewTournament() {
   const mode: AmericanoMode = 'mix';
   const [pairing, setPairing] = useState<Pairing>('balanced');
   const [fair, setFair] = useState<Fairness>('total');
+  const [stars, setStars] = useState(3);
+  const [top, setTop] = useState<number | null>(null);
   const [ranked, setRanked] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
   const [name, setName] = useState('');
   const [seed] = useState(() => Math.floor(Math.random() * 1e9));
 
-  const mixing = format === 'americano' || format === 'mexicano';
+  const mixing = format === 'americano' || format === 'mexicano' || format === 'stars';
+  const groups = format === 'stars';
   const allowed: Format[] = FORMAT_ORDER;
   const side: 1 | 2 = mixing ? 2 : perSide;
   const length: Format = allowed.includes(matchFormat) ? matchFormat : allowed[0];
-  const roundCount = rounds ?? defaultRounds(picked.length);
+  const roundCount = rounds ?? (groups ? 6 : defaultRounds(picked.length));
+  const starCount = Math.min(stars, roundCount >> 1);
+  const sizes = groupSizes(picked.length, courts, top ?? undefined);
   const today = new Date();
   const autoName = `${TOURNAMENT_FORMATS[format].name} ${today.getDate()} ${MONTHS[today.getMonth()]}`;
 
   const config: TournamentConfig = {
     name: name.trim() || autoName, format, perSide: side, matchFormat: length, courts, playerIds: picked, ranked,
-    rounds: roundCount, mode, fair, pairing, seed,
+    rounds: roundCount, mode, fair, pairing, seed, stars: starCount, top: top ?? undefined,
   };
-  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, side, length, courts, picked, roundCount, pairing, fair, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, side, length, courts, picked, roundCount, pairing, fair, starCount, top, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const available = data.players.filter((p) => !p.away).sort((x, y) => ladder.ratings[y.id].rating - ladder.ratings[x.id].rating);
   const toggle = (id: string) => setPicked((old) => (old.includes(id) ? old.filter((i) => i !== id) : [...old, id]));
@@ -94,8 +99,24 @@ export default function NewTournament() {
         <SectionTitle>Courts</SectionTitle>
         <View style={{ gap: 10 }}>
           <Stepper label="Courts" value={courts} min={1} max={8} onChange={setCourts} />
-          {format === 'mexicano' && <Stepper label="Rounds" value={roundCount} min={1} max={20} onChange={setRounds} />}
+          {(format === 'mexicano' || groups) && <Stepper label="Rounds" value={roundCount} min={1} max={20} onChange={setRounds} />}
         </View>
+
+        {groups && (
+          <>
+            <SectionTitle>Groups and star matches</SectionTitle>
+            <View style={{ gap: 10 }}>
+              {picked.length >= 8 && <Stepper label="Players in group 1" value={sizes.top} min={4} max={picked.length - 4} onChange={setTop} />}
+              <Stepper label="Star matches" value={starCount} min={0} max={Math.max(0, roundCount >> 1)} onChange={setStars} />
+            </View>
+            <T v="small" color={t.sub} style={{ marginTop: 6 }}>
+              Group 1 is the strongest players by rating and plays on court{sizes.topCourts === 1 ? ' 1' : `s 1 to ${sizes.topCourts}`}. Group 2 plays on the other court{sizes.lowCourts === 1 ? '' : 's'}.
+              {starCount > 0
+                ? ` Star matches are in round${starCount === 1 ? '' : 's'} ${starRounds(roundCount, starCount).join(', ')}: the best player of group 2 so far, who has not had one yet, plays on court 1 with the strongest player there.`
+                : ' No star matches: the groups never mix.'}
+            </T>
+          </>
+        )}
 
         {format === 'americano' && (
           <>
@@ -170,6 +191,8 @@ export default function NewTournament() {
               : planLine('Resting each round', plan.restingPerRound ? `${plan.restingPerRound} player${plan.restingPerRound === 1 ? '' : 's'}` : 'Nobody')}
             {planLine('Matches per player', plan.perPlayerMin === plan.perPlayerMax ? String(plan.perPlayerMin) : `${plan.perPlayerMin} to ${plan.perPlayerMax}`)}
             {format === 'americano' && planLine('Partners', 'Everyone with everyone')}
+            {groups && picked.length >= 8 && planLine('Group 1', available.filter((p) => picked.includes(p.id)).slice(0, sizes.top).map((p) => p.name).join(', '))}
+            {groups && picked.length >= 8 && planLine('Group 2', `${picked.length - sizes.top} players`)}
             {planLine('About', timeText(plan.minutes))}
             {format === 'americano' && !!plan.extraMatches && <T v="small" color="rgba(255,255,255,0.85)">With {picked.length} players the pairs don't divide evenly, so {plan.extraMatches} extra match{plan.extraMatches === 1 ? ' is' : 'es are'} added at the end: two players play together a second time, so nobody misses a partner.</T>}
             {format === 'americano' && <T v="small" color="rgba(255,255,255,0.85)">The two pairs in each match are made as even as the ratings allow.</T>}

@@ -111,8 +111,8 @@ assert.equal('points' in state.matches.find((m) => m.id === m1.id), false); ok('
 const ratingsOf = (s) => engine.computeLadder(s).ratings;
 let n = 0;
 const newId = () => id(`x${++n}`);
-for (const [format, perSide, ids] of [['americano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve', 'Fay', 'Gus']], ['mexicano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']], ['robin', 1, ['Ali', 'Bob', 'Cam', 'Dan']], ['knockout', 1, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']]]) {
-  const config = { name: `${format} ${run}`, perSide, format, matchFormat: 'g3', courts: 2, playerIds: ids.map(id), ranked: true, rounds: 3, mode: 'mix', pairing: 'balanced', ...(format === 'americano' ? { fair: 'worst' } : {}) };
+for (const [format, perSide, ids] of [['americano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve', 'Fay', 'Gus']], ['mexicano', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']], ['robin', 1, ['Ali', 'Bob', 'Cam', 'Dan']], ['knockout', 1, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve']], ['stars', 2, ['Ali', 'Bob', 'Cam', 'Dan', 'Eve', 'Fay', 'Gus', '@me']]]) {
+  const config = { name: `${format} ${run}`, perSide, format, matchFormat: 'g3', courts: 2, playerIds: ids.map((x) => (x === '@me' ? u1.account.uid : id(x))), ranked: true, rounds: 3, stars: 1, mode: 'mix', pairing: 'balanced', ...(format === 'americano' ? { fair: 'worst' } : {}) };
   const built = engine.buildTournament(config, ratingsOf(state), newId, Date.now());
   let data = engine.syncTournaments({ ...state, tournaments: [...state.tournaments, built.tournament], matches: [...state.matches, ...built.matches], seq: 0, meId: null, version: 1 }, ratingsOf(state), newId, Date.now());
   const t = data.tournaments.find((x) => x.id === built.tournament.id);
@@ -120,6 +120,7 @@ for (const [format, perSide, ids] of [['americano', 2, ['Ali', 'Bob', 'Cam', 'Da
   state = await must(u1.token, 'POST', '/api/changes', { tournaments: { set: [t] }, matches: { set: mine } });
   const back = state.tournaments.find((x) => x.id === t.id);
   assert.deepEqual(strip(back), strip({ ...t, by: u1.account.uid }), `${format} tournament`);
+  if (format === 'stars') assert.deepEqual([back.format, back.top, back.stars], ['stars', 4, 1], 'two groups: the group size and the star matches are saved');
   assert.equal(back.fair, format === 'americano' ? 'worst' : undefined, 'the chosen fair-match rule is saved');
   for (const m of mine) assert.deepEqual(strip(state.matches.find((x) => x.id === m.id)), strip({ ...m, by: u1.account.uid }), `${format} match`);
   // play the first match, then let the app draw what follows
@@ -148,7 +149,7 @@ for (const [format, perSide, ids] of [['americano', 2, ['Ali', 'Bob', 'Cam', 'Da
 }
 const check = engine.withStats({ players: state.players, matches: state.matches, settings: state.settings });
 for (const p of state.players) assert.deepEqual(p.stats, check.players.find((x) => x.id === p.id).stats);
-for (const m of state.matches) assert.deepEqual(m.points, check.matches.find((x) => x.id === m.id).points); ok('after four tournaments the saved ladder equals a full replay');
+for (const m of state.matches) assert.deepEqual(m.points, check.matches.find((x) => x.id === m.id).points); ok('after five tournaments the saved ladder equals a full replay');
 
 // --- deleting
 await refused(400, admin.token, 'POST', '/api/changes', { players: { del: [id('Bob')] } });

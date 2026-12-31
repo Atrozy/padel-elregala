@@ -1,5 +1,5 @@
 import { CHANGEOVER_MINUTES, FORMATS, isPointsFormat } from './constants';
-import { bracket, makeTeams, mexicanoRound, partnerOnce, partnerRest, roundRobin, type DrawRound } from './draws';
+import { bracket, groupRound, makeTeams, mexicanoRound, partnerOnce, partnerRest, roundRobin, type DrawRound } from './draws';
 import { isDone } from './rating';
 import { makeRng } from './rng';
 import { winnerOf } from './scoring';
@@ -17,7 +17,10 @@ export type TournamentConfig = {
   courts: number;
   playerIds: string[]; // in the order they were picked
   ranked: boolean;
-  rounds: number; // Mexicano only
+  rounds: number; // Mexicano and two groups
+  /** Two groups: how many star matches, and how many players are in group 1 (worked out from the courts when missing). */
+  stars?: number;
+  top?: number;
   mode: AmericanoMode;
   /** Americano: how opponents are picked. */
   fair?: Fairness;
@@ -28,11 +31,69 @@ export type TournamentConfig = {
 export const TOURNAMENT_FORMATS: Record<TournamentFormat, { name: string; about: string }> = {
   americano: { name: 'Americano', about: 'You play once with every other player as your partner, against the fairest pair. Each player collects their own score.' },
   mexicano: { name: 'Mexicano', about: 'Each round is drawn from the standings: 1st and 4th v 2nd and 3rd.' },
+  stars: { name: 'Two groups', about: 'The strongest players are group 1 and play on their own courts, the others are group 2. In a star match the best player of group 2 so far comes up to play with the strongest player on court 1.' },
   robin: { name: 'Round robin', about: 'Fixed sides play each other once.' },
   knockout: { name: 'Knockout', about: 'Seeded by rank. Lose and you are out.' },
 };
 
-const isMixing = (f: TournamentFormat) => f === 'americano' || f === 'mexicano';
+const isMixing = (f: TournamentFormat) => f === 'americano' || f === 'mexicano' || f === 'stars';
+/** Drawn one round at a time, from the results so far. */
+const byRound = (f: TournamentFormat) => f === 'mexicano' || f === 'stars';
+
+/** Two groups: how the courts are shared, and how many players group 1 has when nobody chose. */
+export function groupSizes(players: number, courts: number, top?: number): { top: number; topCourts: number; lowCourts: number } {
+  const topCourts = Math.max(1, courts >> 1);
+  const auto = Math.floor((players * topCourts) / Math.max(1, courts));
+  const size = Math.max(4, Math.min(players - 4, top ?? auto));
+  return { top: size, topCourts, lowCourts: courts - topCourts };
+}
+/** Two groups: the rounds (first round = 1) that have a star match. Never the first round: there are no results yet. */
+export function starRounds(total: number, stars: number): number[] {
+  const n = Math.max(0, Math.min(stars, total >> 1));
+  return Array.from({ length: n }, (_, k) => Math.floor(((k + 1) * total) / n));
+}
+/** Two groups: the players still in, by group. */
+export function groupsOf(t: Tournament): [string[], string[]] {
+  const active = new Set(activePlayers(t));
+  const top = t.top ?? 0;
+  return [t.playerIds.slice(0, top).filter((i) => active.has(i)), t.playerIds.slice(top).filter((i) => active.has(i))];
+}
+/** Two groups: a match where a player of group 2 plays with group 1. */
+export function isStarMatch(t: Tournament, m: Match): boolean {
+  if (t.format !== 'stars') return false;
+  const top = new Set(t.playerIds.slice(0, t.top ?? 0));
+  const ids = [...m.a, ...m.b].filter((i): i is string => !!i);
+  return ids.some((i) => top.has(i)) && ids.some((i) => !top.has(i));
+}
+
+/** Two groups: the next round. Each group plays on its own courts; in a star round the best of group 2 comes up. */
+function starsRound(t: Tournament, matches: Match[], ratings: RatingOnly): DrawRound {
+  const index = t.rounds.length;
+  const mine = matches.filter((m) => m.tournamentId === t.id);
+  const [top, low] = groupsOf(t);
+  const played: Record<string, number> = {};
+  const had: [string, string][] = [];
+  const guests = new Set<string>();
+  const inTop = new Set(t.playerIds.slice(0, t.top ?? 0));
+  for (const m of mine) {
+    const ids = [...m.a, ...m.b].filter((i): i is string => !!i);
+    for (const i of ids) played[i] = (played[i] || 0) + 1;
+    for (const s of [m.a, m.b]) if (s[0] && s[1]) had.push([s[0], s[1]]);
+    if (isStarMatch(t, m)) for (const i of ids) if (!inTop.has(i)) guests.add(i);
+  }
+  const rested = Object.fromEntries((t.rounds[index - 1]?.resting ?? []).map((i) => [i, true]));
+  const { topCourts, lowCourts } = groupSizes(t.playerIds.length, t.courts, t.top);
+  let guest: string | undefined;
+  if (index > 0 && top.length >= 3 && starRounds(t.totalRounds ?? 0, t.stars ?? 0).includes(index + 1)) {
+    // Best of group 2 so far who has not had a star match yet; when everyone has had one, the best again.
+    const order = standings(t, mine).map((r) => r.ids[0]).filter((i) => low.includes(i));
+    guest = order.find((i) => !guests.has(i)) ?? order[0];
+  }
+  const seed = (t.seed ?? 1) + index * 7919;
+  const a = groupRound(top, topCourts, ratings, played, rested, had, makeRng(seed), 1, guest);
+  const b = groupRound(low.filter((i) => i !== guest), lowCourts, ratings, played, rested, had, makeRng(seed + 1), topCourts + 1);
+  return { matches: [...a.matches, ...b.matches], resting: [...a.resting, ...b.resting] };
+}
 
 /** Why this tournament can't be made, or null when it can. */
 export function configError(c: TournamentConfig): string | null {
@@ -41,7 +102,12 @@ export function configError(c: TournamentConfig): string | null {
     if (c.perSide !== 2) return `${TOURNAMENT_FORMATS[c.format].name} is doubles only.`;
     if (FORMATS[c.matchFormat].sets) return `${TOURNAMENT_FORMATS[c.format].name} is not played in full sets.`;
     if (n < 4) return `Pick at least 4 players. You picked ${n}.`;
-    if (c.format === 'mexicano' && c.rounds < 1) return 'Choose at least 1 round.';
+    if (byRound(c.format) && c.rounds < 1) return 'Choose at least 1 round.';
+    if (c.format === 'stars') {
+      if (n < 8) return `Two groups need at least 8 players. You picked ${n}.`;
+      if (c.courts < 2) return 'Two groups need at least 2 courts: one for each group.';
+      if ((c.stars ?? 0) > c.rounds >> 1) return `With ${c.rounds} rounds there can be at most ${c.rounds >> 1} star match${c.rounds >> 1 === 1 ? '' : 'es'}.`;
+    }
     return null;
   }
   if (c.format === 'knockout' && isPointsFormat(c.matchFormat)) return 'Knockout is played in sets, so there is always a winner.';
@@ -138,6 +204,19 @@ export function planTournament(c: TournamentConfig, ratings: RatingOnly): Plan {
       sides: n, byes: 0, extraMatches: made.repeats,
     };
   }
+  if (c.format === 'stars') {
+    const g = groupSizes(n, c.courts, c.top);
+    const stars = starRounds(c.rounds, c.stars ?? 0).length;
+    const topUsed = Math.min(g.topCourts, g.top >> 2);
+    const lowUsed = Math.min(g.lowCourts, (n - g.top) >> 2);
+    // A star match gives one seat on court 1 to a player of group 2.
+    const each = [(topUsed * 4 * c.rounds - stars) / g.top, (lowUsed * 4 * c.rounds + stars) / (n - g.top)];
+    return {
+      ok: true, matches: (topUsed + lowUsed) * c.rounds, rounds: c.rounds, courtsUsed: topUsed + lowUsed,
+      restingPerRound: n - (topUsed + lowUsed) * 4, perPlayerMin: Math.floor(Math.min(...each)), perPlayerMax: Math.ceil(Math.max(...each)),
+      minutes: c.rounds * perRound, sides: n, byes: 0,
+    };
+  }
   if (isMixing(c.format)) {
     const courtsUsed = Math.min(c.courts, n >> 2);
     const seats = courtsUsed * 4 * c.rounds;
@@ -209,6 +288,16 @@ export function buildTournament(
     t.totalRounds = stages.length;
     return { tournament: t, matches };
   }
+  if (c.format === 'stars') {
+    // Group 1 first: the strongest by rating. Ties keep the order the players were picked in.
+    const order = c.playerIds.map((id, i) => [id, i] as [string, number]).sort((x, y) => ratings[y[0]].rating - ratings[x[0]].rating || x[1] - y[1]).map((x) => x[0]);
+    t.playerIds = order;
+    t.top = groupSizes(order.length, c.courts, c.top).top;
+    t.totalRounds = c.rounds;
+    t.stars = starRounds(c.rounds, c.stars ?? 0).length;
+    t.rounds = [toRound(starsRound(t, [], ratings), 0, t, matches, newId, now)];
+    return { tournament: t, matches };
+  }
   if (isMixing(c.format)) { t.mode = c.mode; if (c.format === 'mexicano') t.totalRounds = c.rounds; if (c.format === 'americano' && c.fair === 'worst') t.fair = 'worst'; }
   else t.teams = makeTeams(c.playerIds, c.perSide, c.pairing, ratings);
   const draw = drawFor(c, ratings);
@@ -263,7 +352,7 @@ export function syncTournaments(data: AppData, ratings: RatingOnly, newId: () =>
       }
       return t;
     }
-    if (t.format !== 'mexicano' || !t.rounds.length) return t;
+    if (!byRound(t.format) || !t.rounds.length) return t;
     const map = byId();
     const roundMatches = (r: TournamentRound) =>
       r.matches.map((e) => ('matchId' in e ? map.get(e.matchId) : undefined)).filter((m): m is Match => !!m);
@@ -287,7 +376,9 @@ export function syncTournaments(data: AppData, ratings: RatingOnly, newId: () =>
     for (const r of rows) played[r.ids[0]] = r.played;
     const rested = Object.fromEntries(last.resting.map((i) => [i, true]));
     const rank = (id: string) => (averages.get(id) ?? middle) * 1e5 + (ratings[id]?.rating ?? 0);
-    const draw = mexicanoRound(active, t.courts, rank, played, rested, makeRng((t.seed ?? 1) + t.rounds.length));
+    const draw = t.format === 'stars'
+      ? starsRound(t, matches, ratings)
+      : mexicanoRound(active, t.courts, rank, played, rested, makeRng((t.seed ?? 1) + t.rounds.length));
     const perRoundMs = (FORMATS[t.matchFormat].minutes + CHANGEOVER_MINUTES) * 60000;
     const added: Match[] = [];
     const round = toRound(draw, t.rounds.length, t, added, newId, Math.max(now, t.at + t.rounds.length * perRoundMs));
@@ -312,7 +403,7 @@ export function withdrawPlayer(
 ): AppData | string {
   const t = data.tournaments.find((x) => x.id === tournamentId);
   if (!t || !t.playerIds.includes(playerId) || t.withdrawn?.includes(playerId)) return data;
-  if (!isMixing(t.format)) return 'A player can only be taken out of an Americano or a Mexicano. Here the sides are fixed.';
+  if (!isMixing(t.format)) return 'A player can only be taken out of an Americano, a Mexicano or Two groups. Here the sides are fixed.';
   return redraw(data, t, { ...t, withdrawn: [...(t.withdrawn ?? []), playerId] }, playerId, ratings, newId, now);
 }
 
@@ -328,7 +419,7 @@ export function addPlayer(
 ): AppData | string {
   const t = data.tournaments.find((x) => x.id === tournamentId);
   if (!t || activePlayers(t).includes(playerId)) return data;
-  if (!isMixing(t.format)) return 'A player can only be added to an Americano or a Mexicano. Here the sides are fixed.';
+  if (!isMixing(t.format)) return 'A player can only be added to an Americano, a Mexicano or Two groups. Here the sides are fixed.';
   if (!ratings[playerId]) return 'This player is not on the ladder.';
   const back = t.playerIds.includes(playerId);
   const next: Tournament = back
@@ -336,8 +427,8 @@ export function addPlayer(
     : { ...t, playerIds: [...t.playerIds, playerId], joined: [...(t.joined ?? []), playerId] };
   if (!next.withdrawn?.length) delete next.withdrawn;
   const out = redraw(data, t, next, playerId, ratings, newId, now);
-  if (t.format !== 'mexicano') return out;
-  // Mexicano: they count as having rested in the current round, so they are first in line for the next one.
+  if (!byRound(t.format)) return out;
+  // Mexicano and two groups: they count as having rested in the current round, so they are first in line for the next one.
   const made = out.tournaments.find((x) => x.id === t.id)!;
   const last = made.rounds.length - 1;
   const rounds = made.rounds.map((r, i) => (i === last && !r.resting.includes(playerId) ? { ...r, resting: [...r.resting, playerId] } : r));
@@ -352,7 +443,7 @@ function redraw(
   const mine = data.matches.filter((m) => m.tournamentId === t.id);
   const has = (m: Match) => m.a.includes(playerId) || m.b.includes(playerId);
   // Americano draws everything again, so only finished matches and matches being played by others stay.
-  const stays = (m: Match) => isDone(m) || (t.format === 'mexicano' ? !has(m) : started(m) && !has(m));
+  const stays = (m: Match) => isDone(m) || (byRound(t.format) ? !has(m) : started(m) && !has(m));
   const gone = new Set(mine.filter((m) => !stays(m)).map((m) => m.id));
   const byId = new Map(mine.map((m) => [m.id, m]));
   const renumber = new Map<string, number>();
@@ -367,7 +458,7 @@ function redraw(
     });
     if (!entries.length && t.format === 'americano') continue;
     for (const e of entries) if ('matchId' in e) renumber.set(e.matchId, rounds.length + 1);
-    rounds.push({ matches: entries, resting: t.format === 'mexicano' ? [...r.resting, ...freed] : r.resting });
+    rounds.push({ matches: entries, resting: byRound(t.format) ? [...r.resting, ...freed] : r.resting });
   }
   const added: Match[] = [];
   if (t.format === 'americano') {
@@ -400,7 +491,7 @@ export function undoBlocked(data: AppData, match: Match): string | null {
     }
     return null;
   }
-  if (t.format === 'mexicano') {
+  if (byRound(t.format)) {
     const s = t.rounds.findIndex((r) => r.matches.some((e) => 'matchId' in e && e.matchId === match.id));
     const later = t.rounds.slice(s + 1).flatMap((r) => r.matches);
     return later.some((e) => 'matchId' in e && started(map.get(e.matchId)))
@@ -461,9 +552,14 @@ export function standings(t: Tournament, matches: Match[]): StandingRow[] {
 export function tournamentProgress(t: Tournament, matches: Match[]): { done: number; total: number } {
   const mine = matches.filter((m) => m.tournamentId === t.id);
   const done = mine.filter(isDone).length;
-  if (t.format === 'mexicano') {
+  if (byRound(t.format)) {
     const drawn = t.rounds.reduce((n, r) => n + r.matches.length, 0);
-    const perRound = t.withdrawn?.length || t.joined?.length ? Math.min(t.courts, activePlayers(t).length >> 2) : t.rounds[0]?.matches.length ?? 0;
+    let perRound = t.withdrawn?.length || t.joined?.length ? Math.min(t.courts, activePlayers(t).length >> 2) : t.rounds[0]?.matches.length ?? 0;
+    if (t.format === 'stars') {
+      const g = groupSizes(t.playerIds.length, t.courts, t.top);
+      const [top, low] = groupsOf(t);
+      perRound = Math.min(g.topCourts, top.length >> 2) + Math.min(g.lowCourts, low.length >> 2);
+    }
     return { done, total: drawn + perRound * Math.max(0, (t.totalRounds ?? t.rounds.length) - t.rounds.length) };
   }
   return { done, total: mine.length };
@@ -479,7 +575,10 @@ export function tournamentWinner(t: Tournament, matches: Match[]): string[] | nu
     if ('bye' in final) return final.bye;
     return winnersOf(matches.find((m) => m.id === final.matchId));
   }
-  return standings(t, matches)[0]?.ids ?? null;
+  const rows = standings(t, matches);
+  // Two groups: the winner is the best of group 1.
+  if (t.format === 'stars') return rows.find((r) => t.playerIds.indexOf(r.ids[0]) < (t.top ?? 0))?.ids ?? null;
+  return rows[0]?.ids ?? null;
 }
 
 export function stageName(t: Tournament, index: number): string {

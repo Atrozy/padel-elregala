@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS tournaments (
   fairness          TEXT,                            -- americano: total = closest matches overall (default), worst = no lopsided match
   seed              INTEGER,                         -- so the same draw can be made again
   total_rounds      INTEGER,
+  top_group         INTEGER,                         -- two groups (saved with format 'mexicano'): the first so many players in the list are group 1
+  star_matches      INTEGER,                         -- two groups: how many star matches
   started_at        TEXT NOT NULL,
   created_by        TEXT                             -- only this account and the admins enter its results
 );

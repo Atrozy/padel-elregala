@@ -8,7 +8,7 @@ import { Icon } from '@/components/icons';
 import { MatchRow, useTeamName } from '@/components/MatchRow';
 import { ResultEntry } from '@/components/ResultEntry';
 import { Button, Card, Empty, Header, IconButton, ProgressBar, Screen, SectionTitle, Segmented, Sheet, T, Tag, signed } from '@/components/ui';
-import { FORMATS, TOURNAMENT_FORMATS, activePlayers, addPlayer, isDone, isPointsFormat, stageName, standings, tournamentProgress, tournamentWinner } from '@/engine';
+import { FORMATS, TOURNAMENT_FORMATS, activePlayers, addPlayer, isDone, isPointsFormat, isStarMatch, stageName, standings, tournamentProgress, tournamentWinner } from '@/engine';
 import { useData, useLadder, usePlayerMap, usePermissions, useStore } from '@/store';
 import { fonts, useTheme } from '@/theme';
 
@@ -43,11 +43,12 @@ export default function TournamentScreen() {
   const { done, total } = tournamentProgress(x, data.matches);
   const winner = tournamentWinner(x, data.matches);
   const knockout = x.format === 'knockout';
-  const mixing = x.format === 'americano' || x.format === 'mexicano';
+  const mixing = x.format === 'americano' || x.format === 'mexicano' || x.format === 'stars';
+  const groups = x.format === 'stars';
   const rows = knockout ? [] : standings(x, data.matches);
   const names = (ids: string[]) => ids.map((i) => players[i]?.name ?? 'Gone').join(' & ');
   const unit = isPointsFormat(x.matchFormat) ? 'Pts' : 'Games';
-  const roundsLeft = x.format === 'mexicano' ? (x.totalRounds ?? 0) - x.rounds.length : 0;
+  const roundsLeft = x.format === 'mexicano' || groups ? (x.totalRounds ?? 0) - x.rounds.length : 0;
 
   const canScore = perms.canEditTournament(x);
   const scoring = scoringId ? byId.get(scoringId) : undefined;
@@ -78,7 +79,7 @@ export default function TournamentScreen() {
     const theirs = open.filter((m) => m.a.includes(pid) || m.b.includes(pid)).length;
     const after = x.format === 'americano'
       ? `The matches not played yet are drawn again: ${open.length} to play, ${theirs} of them with ${name}, who partners everyone once.${theirs > open.length - theirs ? ' Some players will partner each other a second time so that ' + name + ' has opponents.' : ''}`
-      : `${name} plays from the next round.`;
+      : groups ? `${name} plays from the next round, in group 2.` : `${name} plays from the next round.`;
     Alert.alert(`Add ${name}?`, `Finished matches stay and keep their points. ${after} The table goes by the average per match, so joining late costs nothing.`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'Add', onPress: () => {
@@ -166,7 +167,7 @@ export default function TournamentScreen() {
                       );
                     }
                     const m = byId.get(entry.matchId);
-                    return m ? <MatchRow key={m.id} match={m} label={`Court ${m.court}`} onScore={canScore ? () => setScoringId(m.id) : undefined} /> : null;
+                    return m ? <MatchRow key={m.id} match={m} label={isStarMatch(x, m) ? `Court ${m.court} · Star match` : `Court ${m.court}`} onScore={canScore ? () => setScoringId(m.id) : undefined} /> : null;
                   })}
                 </View>
                 {round.resting.length > 0 && (
@@ -176,7 +177,7 @@ export default function TournamentScreen() {
             ))}
             {roundsLeft > 0 && (
               <T color={t.sub} style={{ marginTop: 14 }}>
-                {roundsLeft} more round{roundsLeft === 1 ? '' : 's'} to come. The next one is drawn from the standings when every match in this round has a result.
+                {roundsLeft} more round{roundsLeft === 1 ? '' : 's'} to come. The next one is drawn {groups ? 'inside each group' : 'from the standings'} when every match in this round has a result.
               </T>
             )}
           </>
@@ -191,7 +192,10 @@ export default function TournamentScreen() {
               <T v="label" color={t.sub} style={{ width: 46, textAlign: 'center' }}>+/−</T>
               <T v="label" color={t.sub} style={{ width: 52, textAlign: 'right' }}>{mixing ? 'Avg' : unit}</T>
             </View>
-            {rows.map((row, i) => (
+            {(groups ? [rows.filter((r) => x.playerIds.indexOf(r.ids[0]) < (x.top ?? 0)), rows.filter((r) => x.playerIds.indexOf(r.ids[0]) >= (x.top ?? 0))] : [rows]).map((list, g) => (
+              <View key={g}>
+                {groups && <T v="label" color={t.accent} style={{ marginTop: 14 }}>Group {g + 1}</T>}
+            {list.map((row, i) => (
               <View key={row.ids[0]} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 56, borderBottomWidth: 1, borderBottomColor: t.border }}>
                 <T v="strong" color={t.sub} style={{ width: 22, textAlign: 'center' }} maxFontSizeMultiplier={1.2}>{i + 1}</T>
                 <View style={{ flexDirection: 'row' }}>
@@ -209,8 +213,10 @@ export default function TournamentScreen() {
                 </T>
               </View>
             ))}
+              </View>
+            ))}
             <T v="small" color={t.sub} style={{ marginTop: 10 }}>
-              {mixing ? 'Sorted by average points per match, so resting costs nothing.' : 'Sorted by wins, then by the difference.'}
+              {groups ? 'Each group has its own table. A star match counts in the table of everyone who played it. ' : ''}{mixing ? 'Sorted by average points per match, so resting costs nothing.' : 'Sorted by wins, then by the difference.'}
             </T>
           </View>
         )}
