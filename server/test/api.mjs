@@ -182,6 +182,19 @@ assert.equal((await call(u2.token, 'GET', '/api/me')).status, 401);
 await refused(401, null, 'POST', '/api/login', { email: `two-${run}@test.local`, password: 'secret-two' });
 await must(null, 'POST', '/api/login', { email: `two-${run}@test.local`, password: 'new-pass-2' }); ok('admin makes an account and sets a new password');
 
+// --- changing my own email
+await refused(401, u1.token, 'POST', '/api/email', { email: `new-${run}@test.local`, password: 'wrong' });
+await refused(409, u1.token, 'POST', '/api/email', { email: 'admin@test.local', password: 'secret-one' });
+const other1 = await must(null, 'POST', '/api/login', { email: `one-${run}@test.local`, password: 'secret-one' });
+assert.equal((await must(u1.token, 'POST', '/api/email', { email: ` New-${run}@Test.local`, password: 'secret-one' })).account.email, `new-${run}@test.local`);
+assert.equal((await must(u1.token, 'GET', '/api/me')).account.email, `new-${run}@test.local`);
+assert.equal((await call(other1.token, 'GET', '/api/me')).status, 401);
+await refused(401, null, 'POST', '/api/login', { email: `one-${run}@test.local`, password: 'secret-one' });
+assert.equal((await must(null, 'POST', '/api/login', { email: `new-${run}@test.local`, password: 'secret-one' })).account.uid, u1.account.uid);
+const adminNew = await must(admin.token, 'POST', '/api/email', { email: `boss-${run}@test.local`, password: 'secret-admin' });
+assert.equal((await must(admin.token, 'GET', '/api/state')).admin, true);
+await must(admin.token, 'POST', '/api/email', { email: 'admin@test.local', password: 'secret-admin' }); ok('change my own email: password needed, no duplicates, same profile, an admin stays admin');
+
 // --- two people save at the same moment
 const v = (await must(admin.token, 'GET', '/api/state')).version;
 const both = await Promise.all([

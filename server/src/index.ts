@@ -318,6 +318,28 @@ async function api(request: Request, env: Env, path: string): Promise<Response> 
   }
   if (method === 'GET' && path === '/api/me') return json({ account: { uid: user.id, email: user.email } });
 
+  // Change my own login email. The current password is asked for, so a phone left unlocked is not enough.
+  if (method === 'POST' && path === '/api/email') {
+    const b = await body();
+    const email = cleanEmail(b.email);
+    checkEmail(email);
+    const row = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first<UserRow>();
+    if (!row?.password_hash || typeof b.password !== 'string' || !(await passwordMatches(b.password, row.password_hash))) throw new Problem(401, 'The password is not right.');
+    if (email === row.email) throw new Problem(400, 'That is already your email.');
+    if (await userByEmail(env, email)) throw new Problem(409, 'Another account already uses this email.');
+    const now = iso(Date.now());
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET email = ?, from_firebase = 0 WHERE id = ?').bind(email, user.id),
+      env.DB.prepare('UPDATE players SET email = ? WHERE user_id = ?').bind(email, user.id),
+      // An admin stays an admin under the new email.
+      env.DB.prepare('UPDATE admins SET email = ? WHERE email = ?').bind(email, row.email),
+      // Other phones logged in with the old email have to log in again.
+      env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, user.tokenHash),
+      env.DB.prepare('UPDATE ladder SET version = version + 1, updated_at = ? WHERE id = 1').bind(now),
+    ]);
+    return json({ account: { uid: user.id, email } });
+  }
+
   if (method === 'GET' && path === '/api/state') {
     await linkByEmail(env, user);
     const have = Number(new URL(request.url).searchParams.get('v') ?? 0);

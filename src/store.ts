@@ -82,6 +82,8 @@ type State = {
   register: (email: string, password: string) => Promise<string | null>;
   logIn: (email: string, password: string) => Promise<string | null>;
   sendReset: (email: string) => Promise<string | null>;
+  /** Change the email I log in with. Returns a message when it can't be done. */
+  changeEmail: (email: string, password: string) => Promise<string | null>;
   logOut: () => Promise<void>;
   /** Everyone makes one profile: their own. */
   createMyProfile: (name: string, start: StartTier, side: Side) => string | null;
@@ -319,6 +321,15 @@ export const useStore = create<State>((set, get) => {
     sendReset: async (email) => {
       try {
         await cloud.sendReset(email);
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
+    },
+    changeEmail: async (email, password) => {
+      try {
+        const account = await cloud.changeEmail(email, password);
+        set({ account });
         return null;
       } catch (error) {
         return readable(error);

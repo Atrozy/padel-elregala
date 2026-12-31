@@ -81,6 +81,13 @@ export async function sendReset(email: string): Promise<void> {
 export async function makeAccount(email: string, password: string): Promise<{ uid: string; existed: boolean }> {
   return call('POST', '/api/account', { email: email.trim(), password });
 }
+/** Change the email I log in with. The current password is needed. */
+export async function changeEmail(email: string, password: string): Promise<Account> {
+  const { account } = await call<{ account: Account }>('POST', '/api/email', { email: email.trim(), password });
+  const s = await readSession();
+  if (s) await keepSession({ ...s, account });
+  return account;
+}
 export async function logOut(): Promise<void> {
   const had = await readSession();
   if (had) await call('POST', '/api/logout').catch(() => undefined);
