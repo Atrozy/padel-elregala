@@ -49,6 +49,8 @@ export type Match = {
 export type TournamentFormat = 'americano' | 'mexicano' | 'robin' | 'knockout';
 export type AmericanoMode = 'mix' | 'close';
 export type Pairing = 'balanced' | 'close' | 'pick';
+/** How an Americano picks opponents: the smallest gaps added up, or the biggest single gap kept as small as possible. */
+export type Fairness = 'total' | 'worst';
 
 export type RoundEntry = { matchId: string } | { bye: string[] };
 export type TournamentRound = { matches: RoundEntry[]; resting: string[] };
@@ -67,6 +69,8 @@ export type Tournament = {
   rounds: TournamentRound[];
   /** Americano: everyone mixes, or close ranks play together. */
   mode?: AmericanoMode;
+  /** Americano: how opponents are picked. Missing means 'total'. */
+  fair?: Fairness;
   /** Fixed sides for round robin and knockout. */
   teams?: string[][];
   /** Seed of the draw, so the same draw can be made again. */

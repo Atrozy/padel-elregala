@@ -7,7 +7,7 @@ import { Icon } from '@/components/icons';
 import { Button, Card, Field, Header, Screen, SectionTitle, Segmented, Stepper, T } from '@/components/ui';
 import {
   FORMATS, FORMAT_ORDER, TIERS, TOURNAMENT_FORMATS, defaultRounds, planTournament,
-  type AmericanoMode, type Format, type Pairing, type TournamentConfig, type TournamentFormat,
+  type AmericanoMode, type Fairness, type Format, type Pairing, type TournamentConfig, type TournamentFormat,
 } from '@/engine';
 import { useData, useLadder, useStore } from '@/store';
 import { fonts, useTheme } from '@/theme';
@@ -29,6 +29,7 @@ export default function NewTournament() {
   const [rounds, setRounds] = useState<number | null>(null);
   const mode: AmericanoMode = 'mix';
   const [pairing, setPairing] = useState<Pairing>('balanced');
+  const [fair, setFair] = useState<Fairness>('total');
   const [ranked, setRanked] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
   const [name, setName] = useState('');
@@ -44,9 +45,9 @@ export default function NewTournament() {
 
   const config: TournamentConfig = {
     name: name.trim() || autoName, format, perSide: side, matchFormat: length, courts, playerIds: picked, ranked,
-    rounds: roundCount, mode, pairing, seed,
+    rounds: roundCount, mode, fair, pairing, seed,
   };
-  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, side, length, courts, picked, roundCount, pairing, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
+  const plan = useMemo(() => planTournament(config, ladder.ratings), [format, side, length, courts, picked, roundCount, pairing, fair, ladder]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const available = data.players.filter((p) => !p.away).sort((x, y) => ladder.ratings[y.id].rating - ladder.ratings[x.id].rating);
   const toggle = (id: string) => setPicked((old) => (old.includes(id) ? old.filter((i) => i !== id) : [...old, id]));
@@ -95,6 +96,21 @@ export default function NewTournament() {
           <Stepper label="Courts" value={courts} min={1} max={8} onChange={setCourts} />
           {format === 'mexicano' && <Stepper label="Rounds" value={roundCount} min={1} max={20} onChange={setRounds} />}
         </View>
+
+        {format === 'americano' && (
+          <>
+            <SectionTitle>Fair matches</SectionTitle>
+            <Segmented
+              value={fair} onChange={setFair}
+              options={[{ value: 'total', label: 'Closest overall' }, { value: 'worst', label: 'No lopsided match' }]}
+            />
+            <T v="small" color={t.sub} style={{ marginTop: 6 }}>
+              {fair === 'total'
+                ? 'As many very even matches as possible. One match can be clearly lopsided.'
+                : 'The most lopsided match is kept as small as possible. Fewer matches are perfectly even.'}
+            </T>
+          </>
+        )}
 
         {!mixing && side === 2 && (
           <>

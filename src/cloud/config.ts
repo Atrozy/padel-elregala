@@ -7,4 +7,4 @@ import { Platform } from 'react-native';
 export const API_URL: string = process.env.EXPO_PUBLIC_API || (Platform.OS === 'web' ? '' : 'https://padel-elregala.rnker-web.workers.dev');
 
 /** This app's build number. When the ladder's `min_build` in the database is higher, the app asks for an update. */
-export const BUILD = 19;
+export const BUILD = 20;

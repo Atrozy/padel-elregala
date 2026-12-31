@@ -1,5 +1,8 @@
 import { average, type Rng } from './rng';
-import type { AmericanoMode, Pairing } from './types';
+import type { AmericanoMode, Fairness, Pairing } from './types';
+
+/** 'worst' ranks a draw by its most lopsided match first, and only then by all gaps added up. */
+const BIG = 1e6;
 
 type RatingOnly = Record<string, { rating: number }>;
 export type DrawMatch = { a: string[]; b: string[]; court: number };
@@ -157,7 +160,7 @@ export function bracket(teams: string[][], ratings: RatingOnly): [string[] | nul
  * No pair is ever missed.
  */
 export function partnerOnce(
-  ids: string[], courts: number, ratings: RatingOnly, rnd: Rng,
+  ids: string[], courts: number, ratings: RatingOnly, rnd: Rng, fair: Fairness = 'total',
 ): { rounds: DrawRound[]; missed: [string, string][]; repeats: number } {
   const n = ids.length;
   if (n < 4) return { rounds: [], missed: [], repeats: 0 };
@@ -166,29 +169,36 @@ export function partnerOnce(
   const sum = (p: Pair) => ratings[p[0]].rating + ratings[p[1]].rating;
   const gap = (x: Pair, y: Pair) => Math.abs(sum(x) - sum(y));
 
-  /** Split the pairs of one round into matches with the smallest total rating gap. An odd pair is left out. */
-  const group = (pairs: Pair[], rests: Record<string, number>): { games: Game[]; out: Pair | null; cost: number } => {
-    let best: { games: Game[]; out: Pair | null; cost: number } = { games: [], out: null, cost: Infinity };
-    const walk = (left: Pair[], games: Game[], out: Pair | null, cost: number) => {
+  /** What a set of matches costs: all gaps added up, or (for 'worst') the biggest gap first. */
+  const score = (total: number, worst: number) => (fair === 'worst' ? worst * BIG + total : total);
+
+  /** Split the pairs of one round into the fairest matches. An odd pair is left out. */
+  type Grouped = { games: Game[]; out: Pair | null; cost: number; total: number; worst: number };
+  const group = (pairs: Pair[], rests: Record<string, number>): Grouped => {
+    let best: Grouped = { games: [], out: null, cost: Infinity, total: 0, worst: 0 };
+    const walk = (left: Pair[], games: Game[], out: Pair | null, total: number, worst: number) => {
+      const cost = score(total, worst);
       if (cost >= best.cost) return;
-      if (!left.length) { best = { games: games.slice(), out, cost }; return; }
+      if (!left.length) { best = { games: games.slice(), out, cost, total, worst }; return; }
       const [first, ...rest] = left;
       for (let i = 0; i < rest.length; i++) {
         games.push([first, rest[i]]);
-        walk(rest.filter((_, k) => k !== i), games, out, cost + gap(first, rest[i]));
+        const d = gap(first, rest[i]);
+        walk(rest.filter((_, k) => k !== i), games, out, total + d, Math.max(worst, d));
         games.pop();
       }
       // Leaving a pair out is only for an odd number of pairs; those who have rested least go first.
-      if (left.length % 2 && !out) walk(rest, games, first, cost + 5 * ((rests[first[0]] || 0) + (rests[first[1]] || 0)));
+      if (left.length % 2 && !out) walk(rest, games, first, total + 5 * ((rests[first[0]] || 0) + (rests[first[1]] || 0)), worst);
     };
-    if (pairs.length <= 9) walk(pairs, [], null, 0);
+    if (pairs.length <= 9) walk(pairs, [], null, 0, 0);
     else {
       // Many pairs: sort by strength and match neighbours.
       const sorted = pairs.slice().sort((x, y) => sum(y) - sum(x));
       const games: Game[] = [];
-      let cost = 0;
-      for (let i = 0; i + 1 < sorted.length; i += 2) { games.push([sorted[i], sorted[i + 1]]); cost += gap(sorted[i], sorted[i + 1]); }
-      best = { games, out: sorted.length % 2 ? sorted[sorted.length - 1] : null, cost };
+      let total = 0;
+      let worst = 0;
+      for (let i = 0; i + 1 < sorted.length; i += 2) { const d = gap(sorted[i], sorted[i + 1]); games.push([sorted[i], sorted[i + 1]]); total += d; worst = Math.max(worst, d); }
+      best = { games, out: sorted.length % 2 ? sorted[sorted.length - 1] : null, cost: score(total, worst), total, worst };
     }
     return best;
   };
@@ -201,6 +211,7 @@ export function partnerOnce(
     const spare: Pair[] = [];
     const rests: Record<string, number> = {};
     let cost = 0;
+    let worst = 0;
     for (let r = 0; r < m - 1; r++) {
       const pairs: Pair[] = [];
       const resting: string[] = [];
@@ -212,7 +223,8 @@ export function partnerOnce(
       const g = group(pairs, rests);
       if (g.out) { spare.push(g.out); resting.push(...g.out); }
       resting.forEach((i) => (rests[i] = (rests[i] || 0) + 1));
-      cost += g.cost;
+      cost += g.total;
+      worst = Math.max(worst, g.worst);
       rounds.push({ games: g.games, resting });
       seats.splice(1, 0, seats.pop() as string | null); // turn the circle, first seat stays
     }
@@ -230,6 +242,7 @@ export function partnerOnce(
         games.push([o.x, o.y]);
         [...o.x, ...o.y].forEach((p) => busy.add(p));
         cost += o.d;
+        worst = Math.max(worst, o.d);
       }
       left = left.filter((p) => !games.some((g) => g[0] === p || g[1] === p));
       rounds.push({ games, resting: order.filter((p) => !busy.has(p)) });
@@ -249,13 +262,14 @@ export function partnerOnce(
       const rival: Pair = [pick.x, pick.y];
       [...pair, ...rival].forEach((p) => (played[p] = (played[p] || 0) + 1));
       cost += gap(pair, rival);
+      worst = Math.max(worst, gap(pair, rival));
       rounds.push({ games: [[pair, rival]], resting: order.filter((p) => !pair.includes(p) && !rival.includes(p)) });
     }
-    return { rounds, missed: [] as Pair[], repeats, cost: cost + repeats * 1000 };
+    return { rounds, missed: [] as Pair[], repeats, cost: score(cost, worst) + repeats * 1000 * BIG };
   };
 
   let best = build(ids);
-  for (let t = 0; t < 40; t++) {
+  for (let t = 0; t < (fair === 'worst' ? 120 : 40); t++) {
     const order = ids.map((i) => [i, rnd()] as [string, number]).sort((x, y) => x[1] - y[1]).map((x) => x[0]);
     const tried = build(order);
     if (tried.cost < best.cost) best = tried;
@@ -284,7 +298,7 @@ export function partnerOnce(
  * A pair that ends up without opponents meets the fairest two others, who then play together again (`repeats`).
  */
 export function partnerRest(
-  ids: string[], courts: number, ratings: RatingOnly, rnd: Rng, had: [string, string][],
+  ids: string[], courts: number, ratings: RatingOnly, rnd: Rng, had: [string, string][], fair: Fairness = 'total',
 ): { rounds: DrawRound[]; repeats: number } {
   if (ids.length < 4) return { rounds: [], repeats: 0 };
   type Pair = [string, string];
@@ -294,6 +308,7 @@ export function partnerRest(
   const sum = (p: Pair) => ratings[p[0]].rating + ratings[p[1]].rating;
   const gap = (x: Pair, y: Pair) => Math.abs(sum(x) - sum(y));
   const c = Math.max(1, Math.min(courts, ids.length >> 2));
+  const score = (total: number, worst: number) => (fair === 'worst' ? worst * BIG + total : total);
 
   const build = () => {
     const need = new Set<string>();
@@ -301,10 +316,11 @@ export function partnerRest(
     const played: Record<string, number> = Object.fromEntries(ids.map((i) => [i, 0]));
     const rounds: Game[][] = [];
     let cost = 0;
+    let worst = 0;
     for (;;) {
       const open: Record<string, number> = Object.fromEntries(ids.map((i) => [i, 0]));
       for (const k of need) for (const p of k.split('|')) open[p]++;
-      let best: { games: Game[]; cost: number } | null = null;
+      let best: { games: Game[]; cost: number; total: number; worst: number } | null = null;
       for (let t = 0; t < 30; t++) {
         // Those with the most partners still to meet, and the fewest matches so far, are seated first.
         const order = ids.map((p) => [p, open[p] * 2 - played[p] + rnd() * 1.5] as [string, number])
@@ -324,19 +340,22 @@ export function partnerRest(
         const used = new Set<number>();
         const games: Game[] = [];
         let d = 0;
+        let w = 0;
         for (const o of options) {
           if (games.length === c) break;
           if (used.has(o.i) || used.has(o.j)) continue;
           used.add(o.i).add(o.j);
           games.push([pairs[o.i], pairs[o.j]]);
           d += o.d;
+          w = Math.max(w, o.d);
         }
-        if (games.length && (!best || games.length > best.games.length || (games.length === best.games.length && d < best.cost)))
-          best = { games, cost: d };
+        if (games.length && (!best || games.length > best.games.length || (games.length === best.games.length && score(d, w) < best.cost)))
+          best = { games, cost: score(d, w), total: d, worst: w };
       }
       if (!best) break;
       for (const g of best.games) for (const p of g) { need.delete(key(p[0], p[1])); played[p[0]]++; played[p[1]]++; }
-      cost += best.cost;
+      cost += best.total;
+      worst = Math.max(worst, best.worst);
       rounds.push(best.games);
     }
     // Pairs left without opponents: each meets the fairest two others.
@@ -354,15 +373,16 @@ export function partnerRest(
       if (!pick) continue;
       [...pair, ...pick.rival].forEach((p) => played[p]++);
       cost += gap(pair, pick.rival);
+      worst = Math.max(worst, gap(pair, pick.rival));
       const game: Game = [pair, pick.rival];
       const room = rounds.slice(extraFrom).find((r) => r.length < c && !r.flat(2).some((p) => game.flat().includes(p)));
       if (room) room.push(game); else rounds.push([game]);
     }
-    return { rounds, repeats, cost: cost + repeats * 1000 + rounds.length * 50 };
+    return { rounds, repeats, cost: score(cost + rounds.length * 50, worst) + repeats * 1000 * BIG };
   };
 
   let best = build();
-  for (let t = 0; t < 20; t++) { const tried = build(); if (tried.cost < best.cost) best = tried; }
+  for (let t = 0; t < (fair === 'worst' ? 40 : 20); t++) { const tried = build(); if (tried.cost < best.cost) best = tried; }
   return {
     rounds: best.rounds.map((games) => {
       const playing = new Set(games.flat(2));

@@ -4,7 +4,7 @@ import { isDone } from './rating';
 import { makeRng } from './rng';
 import { winnerOf } from './scoring';
 import type {
-  AmericanoMode, AppData, Format, Match, Pairing, RoundEntry, Tournament, TournamentFormat, TournamentRound,
+  AmericanoMode, AppData, Fairness, Format, Match, Pairing, RoundEntry, Tournament, TournamentFormat, TournamentRound,
 } from './types';
 
 type RatingOnly = Record<string, { rating: number }>;
@@ -19,6 +19,8 @@ export type TournamentConfig = {
   ranked: boolean;
   rounds: number; // Mexicano only
   mode: AmericanoMode;
+  /** Americano: how opponents are picked. */
+  fair?: Fairness;
   pairing: Pairing;
   seed: number;
 };
@@ -111,7 +113,7 @@ function knockoutSlots(stages: Stage[], courts: number): { slots: Slotted[]; tot
 }
 
 function drawFor(c: TournamentConfig, ratings: RatingOnly): DrawRound[] {
-  if (c.format === 'americano') return partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed)).rounds;
+  if (c.format === 'americano') return partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed), c.fair).rounds;
   if (c.format === 'mexicano')
     return [mexicanoRound(c.playerIds, c.courts, (id) => ratings[id].rating, {}, {}, makeRng(c.seed))];
   return roundRobin(makeTeams(c.playerIds, c.perSide, c.pairing, ratings), c.courts);
@@ -124,7 +126,7 @@ export function planTournament(c: TournamentConfig, ratings: RatingOnly): Plan {
   const n = c.playerIds.length;
   const perRound = FORMATS[c.matchFormat].minutes + CHANGEOVER_MINUTES;
   if (c.format === 'americano') {
-    const made = partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed));
+    const made = partnerOnce(c.playerIds, c.courts, ratings, makeRng(c.seed), c.fair);
     const counts: Record<string, number> = Object.fromEntries(c.playerIds.map((i) => [i, 0]));
     for (const r of made.rounds) for (const m of r.matches) for (const i of [...m.a, ...m.b]) counts[i]++;
     const played = Object.values(counts);
@@ -207,7 +209,7 @@ export function buildTournament(
     t.totalRounds = stages.length;
     return { tournament: t, matches };
   }
-  if (isMixing(c.format)) { t.mode = c.mode; if (c.format === 'mexicano') t.totalRounds = c.rounds; }
+  if (isMixing(c.format)) { t.mode = c.mode; if (c.format === 'mexicano') t.totalRounds = c.rounds; if (c.format === 'americano' && c.fair === 'worst') t.fair = 'worst'; }
   else t.teams = makeTeams(c.playerIds, c.perSide, c.pairing, ratings);
   const draw = drawFor(c, ratings);
   if (c.format !== 'mexicano') t.totalRounds = draw.length;
@@ -371,7 +373,7 @@ function redraw(
   if (t.format === 'americano') {
     const had: [string, string][] = [];
     for (const m of mine) if (!gone.has(m.id)) for (const s of [m.a, m.b]) if (s[0] && s[1]) had.push([s[0], s[1]]);
-    const draw = partnerRest(active, t.courts, ratings, makeRng((t.seed ?? 1) + (next.withdrawn?.length ?? 0) * 7919 + (next.joined?.length ?? 0) * 104729), had);
+    const draw = partnerRest(active, t.courts, ratings, makeRng((t.seed ?? 1) + (next.withdrawn?.length ?? 0) * 7919 + (next.joined?.length ?? 0) * 104729), had, t.fair);
     const perRoundMs = (FORMATS[t.matchFormat].minutes + CHANGEOVER_MINUTES) * 60000;
     draw.rounds.forEach((r, n) => rounds.push(toRound(r, rounds.length, next, added, newId, now + n * perRoundMs)));
     next.totalRounds = rounds.length;

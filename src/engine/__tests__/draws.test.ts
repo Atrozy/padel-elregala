@@ -323,6 +323,37 @@ describe('americano where everyone partners everyone once', () => {
     });
   }
 
+  describe('the two ways to make matches fair', () => {
+    const gaps = (n: number, fair: 'total' | 'worst', seed: number) => {
+      const R = Object.fromEntries(ids(n).map((id, i) => [id, { rating: 1000 + ((i * 137) % 600) }]));
+      const { rounds, missed } = partnerOnce(ids(n), 8, R, makeRng(seed), fair);
+      const partnered = new Set<string>();
+      const g: number[] = [];
+      for (const r of rounds) for (const m of r.matches) {
+        partnered.add(pairKey(m.a[0], m.a[1])); partnered.add(pairKey(m.b[0], m.b[1]));
+        g.push(Math.abs(R[m.a[0]].rating + R[m.a[1]].rating - R[m.b[0]].rating - R[m.b[1]].rating));
+      }
+      return { missed, pairs: partnered.size, worst: Math.max(...g), total: g.reduce((x, y) => x + y, 0) };
+    };
+
+    for (const n of [5, 6, 8, 9]) {
+      test(`${n} players: "no lopsided match" never has a bigger worst match`, () => {
+        let better = 0; let sumTotal = 0; let sumWorst = 0;
+        for (let seed = 1; seed <= 6; seed++) {
+          const total = gaps(n, 'total', seed);
+          const worst = gaps(n, 'worst', seed);
+          expect(worst.missed).toHaveLength(0);
+          expect(worst.pairs).toBe((n * (n - 1)) / 2); // everyone still partners everyone
+          expect(worst.worst).toBeLessThanOrEqual(total.worst);
+          sumTotal += total.total; sumWorst += worst.total;
+          if (worst.worst < total.worst) better++;
+        }
+        // The search tries a limited number of draws, so compare over several draws, not each one.
+        expect(sumTotal).toBeLessThanOrEqual(sumWorst);
+      });
+    }
+  });
+
   for (const n of [6, 7, 10, 11, 14]) {
     test(`${n} players: every pair still plays together, with at most a few extra matches`, () => {
       const players = ids(n);

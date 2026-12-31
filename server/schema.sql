@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS tournaments (
   courts            INTEGER NOT NULL DEFAULT 1,
   ranked            INTEGER NOT NULL DEFAULT 1,
   mode              TEXT,                            -- americano: mix or close
+  fairness          TEXT,                            -- americano: total = closest matches overall (default), worst = no lopsided match
   seed              INTEGER,                         -- so the same draw can be made again
   total_rounds      INTEGER,
   started_at        TEXT NOT NULL,
