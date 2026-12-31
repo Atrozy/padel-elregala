@@ -275,21 +275,77 @@ export function partnerOnce(
     if (tried.cost < best.cost) best = tried;
   }
 
-  // Lay the matches on the courts. When a round has more matches than courts, it is played in turns.
-  const c = Math.max(1, courts);
+  // Lay the matches on the courts so that no court stands empty while matches are still to be played.
+  const c = Math.max(1, Math.min(courts, n >> 2));
   const out: DrawRound[] = [];
-  for (const round of best.rounds) {
-    const games = round.games.slice().sort((x, y) => sum(y[0]) + sum(y[1]) - sum(x[0]) - sum(x[1]));
-    for (let i = 0; i < games.length; i += c) {
-      const now = games.slice(i, i + c);
-      const playing = new Set(now.flat(2));
-      out.push({
-        matches: now.map((g, k) => ({ a: g[0].slice(), b: g[1].slice(), court: k + 1 })),
-        resting: ids.filter((p) => !playing.has(p)),
-      });
-    }
+  for (const round of fillCourts(best.rounds.flatMap((r) => r.games), c, rnd)) {
+    const now = round.slice().sort((x, y) => sum(y[0]) + sum(y[1]) - sum(x[0]) - sum(x[1]));
+    const playing = new Set(now.flat(2));
+    out.push({
+      matches: now.map((g, k) => ({ a: g[0].slice(), b: g[1].slice(), court: k + 1 })),
+      resting: ids.filter((p) => !playing.has(p)),
+    });
   }
   return { rounds: out, missed: best.missed, repeats: best.repeats };
+}
+
+/**
+ * Put matches into rounds so that every court is busy: each round takes as many matches as there are courts,
+ * nobody plays twice in a round, and only the last round may be short. Among such orders, the one where
+ * nobody waits (or plays) too many rounds in a row is kept.
+ */
+function fillCourts<G extends [string[], string[]]>(games: G[], courts: number, rnd: Rng): G[][] {
+  const c = Math.max(1, courts);
+  if (!games.length) return [];
+  const people = (g: G) => [...g[0], ...g[1]];
+  let best: { rounds: G[][]; cost: number } | null = null;
+  for (let t = 0; t < 120; t++) {
+    let left = games.slice();
+    const rem: Record<string, number> = {};
+    for (const g of left) for (const p of people(g)) rem[p] = (rem[p] || 0) + 1;
+    const last: Record<string, number> = {};
+    const sat: Record<string, number> = {};
+    const ran: Record<string, number> = {};
+    let longWait = 0;
+    let longRun = 0;
+    const rounds: G[][] = [];
+    while (left.length) {
+      const r = rounds.length;
+      const roundsLeft = Math.ceil(left.length / c);
+      const scored = left.map((g) => {
+        let v = rnd() * 2;
+        for (const p of people(g)) {
+          const slack = Math.max(0, roundsLeft - rem[p]); // rounds this player can still sit out
+          v += 1000 / ((1 + slack) * (1 + slack)) + (t % 2 ? 3 : 1) * (r - (last[p] ?? -1) - 1);
+        }
+        return { g, v };
+      }).sort((x, y) => y.v - x.v);
+      let now: G[] = [];
+      for (let start = 0; start < Math.min(scored.length, 8) && now.length < Math.min(c, left.length); start++) {
+        const picked: G[] = [];
+        const busy = new Set<string>();
+        for (const o of [scored[start], ...scored]) {
+          if (picked.length === c) break;
+          const ps = people(o.g);
+          if (picked.includes(o.g) || ps.some((p) => busy.has(p))) continue;
+          picked.push(o.g);
+          ps.forEach((p) => busy.add(p));
+        }
+        if (picked.length > now.length) now = picked;
+      }
+      const on = new Set(now.flatMap(people));
+      for (const p of Object.keys(rem)) {
+        if (on.has(p)) { rem[p]--; last[p] = r; sat[p] = 0; ran[p] = (ran[p] || 0) + 1; longRun = Math.max(longRun, ran[p]); }
+        else if (rem[p] > 0) { ran[p] = 0; sat[p] = (sat[p] || 0) + 1; longWait = Math.max(longWait, sat[p]); }
+      }
+      left = left.filter((g) => !now.includes(g));
+      rounds.push(now);
+    }
+    const short = rounds.slice(0, -1).filter((x) => x.length < c).length;
+    const cost = rounds.length * 1e6 + short * 1e4 + longWait * 100 + longRun;
+    if (!best || cost < best.cost) best = { rounds, cost };
+  }
+  return best ? best.rounds : [];
 }
 
 /**
@@ -384,7 +440,7 @@ export function partnerRest(
   let best = build();
   for (let t = 0; t < (fair === 'worst' ? 40 : 20); t++) { const tried = build(); if (tried.cost < best.cost) best = tried; }
   return {
-    rounds: best.rounds.map((games) => {
+    rounds: fillCourts(best.rounds.flat(), c, rnd).map((games) => {
       const playing = new Set(games.flat(2));
       return {
         matches: games.map((g, k) => ({ a: g[0].slice(), b: g[1].slice(), court: k + 1 })),

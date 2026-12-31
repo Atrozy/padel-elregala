@@ -323,6 +323,33 @@ describe('americano where everyone partners everyone once', () => {
     });
   }
 
+  describe('no court stands empty', () => {
+    for (const fair of ['total', 'worst'] as const) for (const courts of [2, 3]) for (const n of [8, 9, 10, 11, 12, 13, 14]) {
+      test(`${n} players, ${courts} courts, ${fair}: every round but the last fills the courts`, () => {
+        const { rounds } = partnerOnce(ids(n), courts, spread(n), makeRng(n + courts), fair);
+        const c = Math.min(courts, n >> 2);
+        const games = rounds.reduce((x, r) => x + r.matches.length, 0);
+        // 14 players on 3 courts leaves almost nobody free to move: one extra round is allowed there.
+        const extra = rounds.length - Math.ceil(games / c);
+        expect(extra).toBeLessThanOrEqual(n === 14 && courts === 3 ? 1 : 0);
+        if (!extra) rounds.slice(0, -1).forEach((r) => expect(r.matches).toHaveLength(c));
+        for (const r of rounds) {
+          const on = r.matches.flatMap((m) => [...m.a, ...m.b]);
+          expect(new Set(on).size).toBe(on.length);
+          expect([...on, ...r.resting].sort()).toEqual(ids(n).sort());
+        }
+        // nobody waits long: with n players and c courts about n / (4c) rounds pass between two matches
+        let wait = 0;
+        for (const p of ids(n)) {
+          let run = 0;
+          const lastOn = rounds.map((r) => r.resting.includes(p)).lastIndexOf(false);
+          rounds.slice(0, lastOn).forEach((r) => { run = r.resting.includes(p) ? run + 1 : 0; wait = Math.max(wait, run); });
+        }
+        expect(wait).toBeLessThanOrEqual(Math.ceil(n / (4 * c)) + 2);
+      });
+    }
+  });
+
   describe('the two ways to make matches fair', () => {
     const gaps = (n: number, fair: 'total' | 'worst', seed: number) => {
       const R = Object.fromEntries(ids(n).map((id, i) => [id, { rating: 1000 + ((i * 137) % 600) }]));
