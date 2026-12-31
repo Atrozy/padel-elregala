@@ -1,0 +1,7 @@
+{
+  // A second, shorter address for the web app. It only forwards to the server in ../server.
+  "name": "padel-elregala",
+  "pages_build_output_dir": "public",
+  "compatibility_date": "2026-12-01",
+  "services": [{ "binding": "APP", "service": "padel-elregala" }]
+}

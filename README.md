@@ -2,7 +2,7 @@
 
 The padel ladder for our group: matches, live scoring, rankings and tournaments.
 
-- **Web app (iPhone and any browser):** https://padel-elregala.rnker-web.workers.dev
+- **Web app (iPhone and any browser):** https://padel-elregala.pages.dev
 - **Android app:** download the newest file from https://github.com/Atrozy/padel-elregala-app/releases/latest
 
 ## What is in here
