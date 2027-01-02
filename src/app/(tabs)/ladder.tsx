@@ -5,9 +5,9 @@ import { Pressable, ScrollView, View } from 'react-native';
 import { Avatar } from '@/components/Avatar';
 import { LadderCard } from '@/components/GroupBar';
 import { TierBadge } from '@/components/TierBadge';
-import { Button, Empty, Field, Header, IconButton, Screen, T, Tag, signed } from '@/components/ui';
+import { Button, Empty, Field, Header, IconButton, Screen, Sheet, T, Tag, signed } from '@/components/ui';
 import { TIERS, recentChange, type Tier } from '@/engine';
-import { useData, useLadder } from '@/store';
+import { useData, useLadder, useStore } from '@/store';
 import { usePermissions } from '@/store';
 import { TIER_COLORS, fonts, useTheme } from '@/theme';
 
@@ -20,6 +20,10 @@ export default function LadderScreen() {
   const data = useData();
   const ladder = useLadder();
   const [query, setQuery] = useState('');
+  const [adding, setAdding] = useState(false);
+  const ladderName = useStore((s) => s.group?.name ?? '');
+  const addPlayer = () => { setAdding(false); router.push('/add-players'); };
+  const addLadder = () => { setAdding(false); useStore.getState().closeLadder(); };
 
   const ranked = useMemo(
     () => data.players
@@ -33,7 +37,7 @@ export default function LadderScreen() {
 
   return (
     <Screen>
-      <Header title="Ladder" right={perms.canAddPlayers ? <IconButton icon="plus" label="Add players" onPress={() => router.push('/add-players')} /> : undefined} />
+      <Header title="Ladder" right={<IconButton icon="plus" label="Add" onPress={() => (perms.shared ? setAdding(true) : router.push('/add-players'))} />} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 0, paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
         <LadderCard />
         {!data.players.length ? (
@@ -81,6 +85,12 @@ export default function LadderScreen() {
           </>
         )}
       </ScrollView>
+      <Sheet visible={adding} onClose={() => setAdding(false)} title="Add">
+        <Button title={`Add a player to ${ladderName || 'this ladder'}`} kind="main" icon="person" disabled={!perms.canAddPlayers} onPress={addPlayer} />
+        {!perms.canAddPlayers && <T v="small" color={t.sub}>Only an admin of {ladderName || 'this ladder'} adds players. Friends can join by themselves with the ladder code.</T>}
+        <Button title="Add a ladder" icon="ladder" onPress={addLadder} />
+        <T v="small" color={t.sub}>Opens your list of ladders, where you create a new ladder or join one with a code. {ladderName || 'This ladder'} stays as it is.</T>
+      </Sheet>
     </Screen>
   );
 }
