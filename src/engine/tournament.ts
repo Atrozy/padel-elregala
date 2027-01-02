@@ -424,6 +424,25 @@ export function withdrawPlayer(
 }
 
 /**
+ * Stop a tournament early. Finished matches stay and keep their points; every match not finished is
+ * removed and counts for nobody; no further round is drawn. The table as it stands decides the winner.
+ * Returns a message when it can't be done.
+ */
+export function endTournament(data: AppData, tournamentId: string): AppData | string {
+  const t = data.tournaments.find((x) => x.id === tournamentId);
+  if (!t) return data;
+  if (t.format === 'knockout') return 'A knockout has no winner without its final, so it can\'t be ended early. Delete it, or play it out.';
+  const mine = data.matches.filter((m) => m.tournamentId === t.id);
+  if (!mine.some(isDone)) return 'No match has been played yet. Delete the tournament instead.';
+  const gone = new Set(mine.filter((m) => !isDone(m)).map((m) => m.id));
+  const rounds = t.rounds
+    .map((r) => ({ ...r, matches: r.matches.filter((e) => !('matchId' in e) || !gone.has(e.matchId)) }))
+    .filter((r) => r.matches.length > 0);
+  const ended: Tournament = { ...t, rounds, ...(t.totalRounds !== undefined || byRound(t.format) ? { totalRounds: rounds.length } : {}) };
+  return { ...data, tournaments: data.tournaments.map((x) => (x.id === t.id ? ended : x)), matches: data.matches.filter((m) => !gone.has(m.id)) };
+}
+
+/**
  * A player arrives after the start, or comes back after leaving. Finished matches stay as they are.
  * Americano: the matches not played yet are drawn again with them in, so they partner everyone once and
  * everyone else still partners whoever they have not partnered yet; with few matches left, some players

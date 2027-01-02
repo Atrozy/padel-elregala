@@ -4,7 +4,7 @@ import { create } from 'zustand';
 
 import * as cloud from '@/cloud';
 import {
-  buildTournament, checkScore, computeLadder, emptyData, finalScore, isDone, replayPoints, syncTournaments, undoBlocked, withdrawPlayer, addPlayer, withStats, TIERS,
+  buildTournament, checkScore, endTournament, computeLadder, emptyData, finalScore, isDone, replayPoints, syncTournaments, undoBlocked, withdrawPlayer, addPlayer, withStats, TIERS,
   type AppData, type Ladder, type Match, type Player, type SetScore, type Settings, type Side, type StartTier,
   type Team, type Tournament, type TournamentConfig,
 } from '@/engine';
@@ -130,6 +130,8 @@ type State = {
   /** A player can't continue. Returns a message when it can't be done. */
   withdrawFromTournament: (tournamentId: string, playerId: string) => string | null;
   addToTournament: (tournamentId: string, playerId: string) => string | null;
+  /** Stop a tournament with the matches played so far. Returns a message when it can't be done. */
+  endTournament: (tournamentId: string) => string | null;
 
   setSettings: (patch: Partial<Settings>) => void;
   clearAll: () => void;
@@ -663,6 +665,15 @@ export const useStore = create<State>((set, get) => {
       if (typeof out === 'string') return out;
       commit((x) => {
         const made = addPlayer(x, tournamentId, playerId, ladderOf(x).ratings, newId, Date.now());
+        return typeof made === 'string' ? x : sync(made);
+      });
+      return null;
+    },
+    endTournament: (tournamentId) => {
+      const out = endTournament(get().data, tournamentId);
+      if (typeof out === 'string') return out;
+      commit((x) => {
+        const made = endTournament(x, tournamentId);
         return typeof made === 'string' ? x : sync(made);
       });
       return null;

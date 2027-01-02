@@ -21,6 +21,7 @@ export default function TournamentScreen() {
   const ladder = useLadder();
   const deleteTournament = useStore((s) => s.deleteTournament);
   const withdrawFromTournament = useStore((s) => s.withdrawFromTournament);
+  const endTournament = useStore((s) => s.endTournament);
   const [leaving, setLeaving] = useState(false);
   const addToTournament = useStore((s) => s.addToTournament);
   const [adding, setAdding] = useState(false);
@@ -89,6 +90,13 @@ export default function TournamentScreen() {
       } },
     ]);
   };
+  const endNow = () => {
+    const left = total - done;
+    Alert.alert(`End ${x.name} now?`, `The ${done} match${done === 1 ? '' : 'es'} played so far stay and keep their points, and the table as it stands gives the winner. The ${left} match${left === 1 ? '' : 'es'} not played ${left === 1 ? 'is' : 'are'} removed and count${left === 1 ? 's' : ''} for nobody. This can't be undone.`, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'End the tournament', style: 'destructive', onPress: () => { const problem = endTournament(x.id); if (problem) Alert.alert('Not possible', problem); } },
+    ]);
+  };
   const remove = () =>
     Alert.alert(`Delete ${x.name}?`, done ? `Its ${done} result${done === 1 ? '' : 's'} are removed and the ladder is worked out again without them.` : 'No match has been played yet.', [
       { text: 'Cancel', style: 'cancel' },
@@ -133,6 +141,7 @@ export default function TournamentScreen() {
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
             {stillIn.length > 0 && <Button title="A player can't continue" onPress={() => setLeaving(true)} small />}
             {canJoin.length > 0 && <Button title="Add a player" onPress={() => setAdding(true)} small />}
+            {done > 0 && done < total && <Button title="End the tournament now" kind="danger" onPress={endNow} small />}
           </View>
         )}
         {(x.joined?.length ?? 0) > 0 && (
