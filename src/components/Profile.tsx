@@ -17,6 +17,38 @@ import { Button, Card, Field, ProgressBar, SectionTitle, Segmented, Sheet, T, Ta
 
 const FORM_COLORS = { w: 'good', l: 'bad', d: 'sub' } as const;
 
+/** For admins, on someone else's profile: make this player an admin of the ladder, or take that away. */
+function AdminOfLadder({ player }: { player: Player }) {
+  const t = useTheme();
+  const group = useStore((s) => s.group);
+  const uid = useStore((s) => s.uid);
+  const iAmAdmin = useStore((s) => s.isOrganiser);
+  const [busy, setBusy] = useState(false);
+  if (!group || !iAmAdmin || player.uid === uid) return null;
+  const ladder = group.name || 'this ladder';
+  if (!player.uid) return <T v="small" color={t.sub}>{player.name} has no account yet, so they can't be an admin of {ladder}. They join with the ladder code first.</T>;
+  const target = player.uid;
+  const isAdmin = group.admins.includes(target);
+  if (target === group.ownerUid) return <T v="small" color={t.sub}>{player.name} created {ladder} and is its admin.</T>;
+  if (isAdmin && !group.owner) return <T v="small" color={t.sub}>{player.name} is an admin of {ladder}. Only the person who created the ladder can change that.</T>;
+  const change = async () => {
+    setBusy(true);
+    const problem = await useStore.getState().setAdmin(target, !isAdmin);
+    setBusy(false);
+    if (problem) Alert.alert('Not possible', problem);
+  };
+  const ask = () =>
+    isAdmin
+      ? Alert.alert(`Remove ${player.name} as admin?`, `${player.name} stays in ${ladder} as a normal player.`, [{ text: 'Cancel', style: 'cancel' }, { text: 'Remove as admin', style: 'destructive', onPress: () => { change(); } }])
+      : Alert.alert(`Make ${player.name} an admin of ${ladder}?`, 'An admin can change everything in this ladder: players, results, rules and who is in it.', [{ text: 'Cancel', style: 'cancel' }, { text: 'Make admin', onPress: () => { change(); } }]);
+  return (
+    <View style={{ gap: 6 }}>
+      {isAdmin && <T v="strong" color={t.good}>{player.name} is an admin of {ladder}.</T>}
+      <Button title={busy ? 'Please wait…' : isAdmin ? `Remove as admin of ${ladder}` : `Make admin of ${ladder}`} icon="person" kind={isAdmin ? 'plain' : 'court'} disabled={busy} onPress={ask} />
+    </View>
+  );
+}
+
 /** Everything about one player: tier, rating, graph, record, partner, opponent, history, photo and editing. */
 export function Profile({ playerId }: { playerId: string }) {
   const t = useTheme();
@@ -186,6 +218,7 @@ export function Profile({ playerId }: { playerId: string }) {
         {canEdit && <Button title="Edit" icon="edit" onPress={() => setEditing(true)} style={{ flex: 1 }} />}
         {!perms.shared && <Button title={isMe ? 'Not me' : 'This is me'} icon="person" kind={isMe ? 'plain' : 'court'} onPress={() => setMe(isMe ? null : playerId)} style={{ flex: 1 }} />}
       </View>
+      <AdminOfLadder player={player} />
 
       {more && total > 0 && (
         <>

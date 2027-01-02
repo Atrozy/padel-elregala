@@ -301,6 +301,19 @@ assert.equal((await must(kid.token, 'GET', B('/state'))).name, 'Second ladder');
 assert.equal((await must(one.token, 'POST', B('/account'), { email: `kid-${run}@test.local`, password: 'kid-pass-2' })).uid, madeB.uid);
 await must(null, 'POST', '/api/login', { email: `kid-${run}@test.local`, password: 'kid-pass-2' }); ok('an admin sets passwords only for people who are in their ladder and nowhere else');
 
+// --- deleting a ladder: only its creator, with its name typed; nothing else is touched
+assert.deepEqual((await must(two.token, 'GET', B('/state'))).admins, [one.account.uid]);
+await refused(403, two.token, 'POST', B('/delete'), { confirm: 'Second ladder' });
+await refused(400, one.token, 'POST', B('/delete'), { confirm: 'second' });
+const aBefore = await must(admin.token, 'GET', S('/state'));
+await must(one.token, 'POST', B('/delete'), { confirm: ' second  LADDER ' });
+await refused(403, one.token, 'GET', B('/state'));
+assert.equal((await must(one.token, 'GET', '/api/ladders')).ladders.some((l) => l.id === ladderB.id), false);
+const aAfter = await must(admin.token, 'GET', S('/state'));
+assert.deepEqual([aAfter.players, aAfter.matches, aAfter.tournaments], [aBefore.players, aBefore.matches, aBefore.tournaments]);
+assert.equal((await must(admin.token, 'GET', S('/photos'))).photos[u1.account.uid], pic);
+assert.equal((await must(one.token, 'POST', '/api/ladders', { name: 'Again', code: `two-${run}` })).ladder.code, `two-${run}`); ok('the creator deletes a ladder by typing its name; the other ladder is untouched and the code is free again');
+
 // --- apps from before there were many ladders
 const old = await must(three.token, 'GET', '/api/state');
 assert.deepEqual([old.players.length, old.admin], [0, false]);

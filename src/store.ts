@@ -54,7 +54,7 @@ function problemWith(d: unknown): string | null {
 type Device = { ladderId: string | null; ladderName?: string; me: Record<string, string | null> };
 export type SyncState = 'local' | 'connecting' | 'live' | 'offline';
 /** The ladder that is open. `code` is what people type to join it; `pending` is how many wait to be let in (admins only). */
-export type GroupState = { id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number };
+export type GroupState = { id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number; admins: string[] };
 
 type State = {
   data: AppData;
@@ -92,6 +92,10 @@ type State = {
   /** Join a ladder with its code. `waiting` is true when an admin has to let me in first. */
   joinLadder: (code: string) => Promise<{ error: string | null; waiting?: boolean; name?: string }>;
   leaveLadder: () => Promise<string | null>;
+  /** Only for whoever created the ladder: delete it with everything in it. `confirm` is its name as typed. */
+  deleteLadder: (confirm: string) => Promise<string | null>;
+  /** Make a player with an account an admin of this ladder, or take that away. */
+  setAdmin: (uid: string, on: boolean) => Promise<string | null>;
   changeLadder: (patch: { name?: string; code?: string; approval?: boolean }) => Promise<string | null>;
   register: (email: string, password: string) => Promise<string | null>;
   logIn: (email: string, password: string) => Promise<string | null>;
@@ -213,7 +217,7 @@ export const useStore = create<State>((set, get) => {
         set((s) => ({
           updateNeeded: Platform.OS !== 'web' && (info.minBuild ?? 0) > cloud.BUILD,
           updateUrl: Platform.OS !== 'web' && info.appUrl && Math.max(info.latestBuild, info.minBuild) > cloud.BUILD ? info.appUrl : null,
-          group: { id: code, code: info.code, name: info.name, ownerUid: info.ownerUid, owner: info.owner, approval: info.approval, pending: info.pending },
+          group: { id: code, code: info.code, name: info.name, ownerUid: info.ownerUid, owner: info.owner, approval: info.approval, pending: info.pending, admins: info.admins },
           data: JSON.stringify(s.data.settings) === JSON.stringify(info.settings) ? s.data : { ...s.data, settings: info.settings },
           isOrganiser: info.admin,
         }));
@@ -309,7 +313,7 @@ export const useStore = create<State>((set, get) => {
     }
     data = { ...data, meId: null };
     setAllPhotos({});
-    set({ data, ready: true, loadError: null, group: { id: code, code: '', name, ownerUid: '', owner: false, approval: false, pending: 0 }, isOrganiser: false, syncError: null, ladderError: null });
+    set({ data, ready: true, loadError: null, group: { id: code, code: '', name, ownerUid: '', owner: false, approval: false, pending: 0, admins: [] }, isOrganiser: false, syncError: null, ladderError: null });
     await connect(code);
   };
 
@@ -396,6 +400,29 @@ export const useStore = create<State>((set, get) => {
         await cloud.settle();
         await cloud.leaveLadder(id);
         await leave(null);
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
+    },
+    deleteLadder: async (confirm) => {
+      const id = get().group?.id;
+      if (!id) return null;
+      try {
+        await cloud.settle();
+        await cloud.deleteLadder(id, confirm);
+        await leave(null);
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
+    },
+    setAdmin: async (uid, on) => {
+      const id = get().group?.id;
+      if (!id) return null;
+      try {
+        await cloud.changePerson(id, uid, on ? 'admin' : 'member');
+        await get().reconnect();
         return null;
       } catch (error) {
         return readable(error);

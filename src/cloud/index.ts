@@ -98,6 +98,8 @@ export async function joinLadder(code: string): Promise<LadderRef> {
   return (await call<{ ladder: LadderRef }>('POST', '/api/join', { code })).ladder;
 }
 export const leaveLadder = (ladderId: string): Promise<unknown> => call('POST', `${at(ladderId)}/leave`);
+/** Only for whoever created it. `confirm` is the ladder's name, typed by the person. */
+export const deleteLadder = (ladderId: string, confirm: string): Promise<unknown> => call('POST', `${at(ladderId)}/delete`, { confirm });
 export const changeLadder = (ladderId: string, patch: { name?: string; code?: string; approval?: boolean }): Promise<unknown> => call('POST', `${at(ladderId)}/ladder`, patch);
 export type Person = { uid: string; email: string; role: 'admin' | 'member'; status: 'active' | 'pending'; player: string | null; owner: boolean };
 export async function people(ladderId: string): Promise<Person[]> {
@@ -117,9 +119,9 @@ export async function logOut(): Promise<void> {
   await keepSession(null);
 }
 
-export type GroupInfo = { id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number; settings: Settings; admin: boolean; minBuild: number; latestBuild: number; appUrl: string | null };
+export type GroupInfo = { admins: string[]; id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number; settings: Settings; admin: boolean; minBuild: number; latestBuild: number; appUrl: string | null };
 type ServerState = {
-  code?: string; approval?: boolean; pending?: number; owner?: boolean;
+  code?: string; approval?: boolean; pending?: number; owner?: boolean; admins?: string[];
   version: number; name: string; ownerUid: string; minBuild: number; latestBuild?: number; appUrl?: string | null; admin: boolean; photoStamp: string;
   settings: Settings; players: Player[]; matches: Match[]; tournaments: Tournament[];
 };
@@ -147,7 +149,7 @@ function deliver(state: ServerState): void {
   const w = watcher;
   if (!w || w.stopped) return;
   w.version = state.version;
-  w.on.group({ id: w.id, code: state.code ?? '', owner: state.owner === true, approval: state.approval === true, pending: state.pending ?? 0, name: state.name, ownerUid: state.ownerUid, settings: state.settings, admin: state.admin, minBuild: state.minBuild, latestBuild: state.latestBuild ?? 0, appUrl: state.appUrl ?? null });
+  w.on.group({ admins: state.admins ?? [], id: w.id, code: state.code ?? '', owner: state.owner === true, approval: state.approval === true, pending: state.pending ?? 0, name: state.name, ownerUid: state.ownerUid, settings: state.settings, admin: state.admin, minBuild: state.minBuild, latestBuild: state.latestBuild ?? 0, appUrl: state.appUrl ?? null });
   w.on.players(state.players);
   w.on.matches(state.matches);
   w.on.tournaments(state.tournaments);

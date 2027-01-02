@@ -261,6 +261,7 @@ function apply(s: Snapshot, c: Changes, user: User): Snapshot {
 /** What the apps get. */
 const publicState = (s: Snapshot, user: User) => ({
   id: s.id, code: s.code, approval: s.approval, pending: isAdmin(s, user) ? s.pending : 0, owner: user.id === s.ownerUid,
+  admins: [...new Set([s.ownerUid, ...s.admins])],
   version: s.version, name: s.name, ownerUid: s.ownerUid, minBuild: s.minBuild, latestBuild: s.latestBuild, appUrl: s.appUrl, admin: isAdmin(s, user), photoStamp: s.photoStamp,
   settings: s.settings, players: s.players, matches: s.matches, tournaments: s.tournaments,
 });
@@ -506,6 +507,24 @@ async function ladderApi(request: Request, env: Env, user: User & { tokenHash: s
       if (/UNIQUE/i.test(String(error))) throw new Problem(409, TAKEN);
       throw error;
     }
+    return json({ ok: true });
+  }
+
+  // Whoever created the ladder deletes it, with everything in it. They type its name to confirm.
+  if (method === 'POST' && rest === 'delete') {
+    if (!me.owner) throw new Problem(403, 'Only the person who created the ladder can delete it.');
+    if (ladderId === 'main') throw new Problem(403, 'This ladder can\'t be deleted from the app.');
+    const ladder = await env.DB.prepare('SELECT name FROM ladders WHERE id = ?').bind(ladderId).first<{ name: string }>();
+    if (!ladder || cleanName((await body()).confirm).toLowerCase() !== ladder.name.toLowerCase()) throw new Problem(400, 'Type the name of the ladder exactly to delete it.');
+    const inMatches = 'match_id IN (SELECT id FROM matches WHERE ladder_id = ?1)';
+    const inTournaments = 'tournament_id IN (SELECT id FROM tournaments WHERE ladder_id = ?1)';
+    await env.DB.batch([
+      `DELETE FROM match_points WHERE ${inMatches}`, `DELETE FROM match_sets WHERE ${inMatches}`, 'DELETE FROM matches WHERE ladder_id = ?1',
+      `DELETE FROM tournament_slots WHERE ${inTournaments}`, `DELETE FROM tournament_teams WHERE ${inTournaments}`, `DELETE FROM tournament_players WHERE ${inTournaments}`,
+      'DELETE FROM tournaments WHERE ladder_id = ?1',
+      'DELETE FROM photos WHERE player_id IN (SELECT id FROM players WHERE ladder_id = ?1)', 'DELETE FROM players WHERE ladder_id = ?1',
+      'DELETE FROM members WHERE ladder_id = ?1', 'DELETE FROM ladders WHERE id = ?1',
+    ].map((sql) => env.DB.prepare(sql).bind(ladderId)));
     return json({ ok: true });
   }
 

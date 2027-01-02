@@ -17,7 +17,17 @@ export default function AccountScreen() {
   const account = useStore((s) => s.account);
   const group = useStore((s) => s.group);
   const router = useRouter();
-  const { reconnect, logOut, changeEmail, closeLadder, leaveLadder, changeLadder } = useStore.getState();
+  const { reconnect, logOut, changeEmail, closeLadder, leaveLadder, changeLadder, deleteLadder } = useStore.getState();
+  const [deleting, setDeleting] = useState(false);
+  const [confirm, setConfirm] = useState('');
+  const sameName = !!group && confirm.trim().replace(/\s+/g, ' ').toLowerCase() === group.name.toLowerCase();
+  const removeLadder = async () => {
+    setBusy(true); setError(null);
+    const problem = await deleteLadder(confirm);
+    setBusy(false);
+    if (problem) return setError(problem);
+    setDeleting(false);
+  };
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
@@ -100,6 +110,7 @@ export default function AccountScreen() {
               )}
               <Button small title="Open another ladder, join or create one" icon="swap" onPress={() => { closeLadder(); }} />
               {!group.owner && <Button small title="Leave this ladder" kind="danger" onPress={leave} />}
+              {group.owner && group.id !== 'main' && <Button small title="Delete this ladder" kind="danger" icon="trash" onPress={() => { setConfirm(''); setError(null); setDeleting(true); }} />}
             </Card>
           </>
         )}
@@ -135,6 +146,14 @@ export default function AccountScreen() {
         <Segmented value={approval} onChange={setApproval} options={[{ value: false, label: 'Anyone with the code' }, { value: true, label: 'An admin lets each one in' }]} />
         {error && <T v="strong" color={t.bad}>{error}</T>}
         <Button title={busy ? 'Please wait…' : 'Save'} kind="main" icon="check" disabled={busy || !name.trim() || !code.trim()} onPress={saveLadder} />
+      </Sheet>
+      <Sheet visible={deleting} onClose={() => setDeleting(false)} title="Delete this ladder">
+        <T>This deletes {group?.name} for everyone: its {data.players.length} players, {data.matches.length} matches, {data.tournaments.length} tournaments, photos and ranking. It can't be undone.</T>
+        <T color={t.sub}>People keep their accounts and their other ladders.</T>
+        <T v="label" color={t.sub}>Type the ladder's name to confirm: {group?.name}</T>
+        <Field value={confirm} onChangeText={(v) => { setConfirm(v); setError(null); }} placeholder={group?.name ?? ''} autoCapitalize="none" autoCorrect={false} />
+        {error && <T v="strong" color={t.bad}>{error}</T>}
+        <Button title={busy ? 'Please wait…' : 'Delete the ladder for everyone'} kind="danger" icon="trash" disabled={busy || !sameName} onPress={removeLadder} />
       </Sheet>
       <Sheet visible={changing} onClose={() => setChanging(false)} title="Change my email">
         <T color={t.sub}>You will log in with the new email. Your profile, results and password stay the same.</T>
