@@ -3,13 +3,14 @@ import { iso, load, saveStatements, withOutcome, type Snapshot } from './data';
 
 /**
  * Padel Elregala server: the web app's files, and the API the web app and the Android app talk to.
- * The database is the single place where the ladder lives; ratings and points are worked out here.
+ * The database is the single place where the ladders live; ratings and points are worked out here.
+ * Anyone can create a ladder with a code they write; whoever has the code can join it. Each ladder has its own admins.
  */
 type Env = { DB: D1Database; ASSETS: { fetch: (request: Request) => Promise<Response> }; FIREBASE_KEY?: string };
 type User = { id: string; email: string };
 
 class Problem extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public extra: Record<string, unknown> = {}) { super(message); }
 }
 const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -76,7 +77,7 @@ async function oldSystemLogin(env: Env, email: string, password: string): Promis
   }
 }
 
-type UserRow = { id: string; email: string; password_hash: string | null; from_firebase: number; failed_logins: number; locked_until: string | null };
+type UserRow = { id: string; email: string; password_hash: string | null; from_firebase: number; failed_logins: number; locked_until: string | null; created_by: string | null };
 const userByEmail = (env: Env, email: string) => env.DB.prepare('SELECT * FROM users WHERE email = ?').bind(email).first<UserRow>();
 
 async function register(env: Env, body: Record<string, unknown>): Promise<Response> {
@@ -136,7 +137,7 @@ async function reset(env: Env, body: Record<string, unknown>): Promise<Response>
 }
 
 // ---------- who may change what ----------
-const isAdmin = (s: Snapshot, user: User): boolean => user.id === s.ownerUid || s.admins.includes(user.email);
+const isAdmin = (s: Snapshot, user: User): boolean => user.id === s.ownerUid || s.admins.includes(user.id);
 
 type Changes = {
   players?: { set?: Player[]; del?: string[] };
@@ -168,7 +169,7 @@ function apply(s: Snapshot, c: Changes, user: User): Snapshot {
       if (admin) next.by = text(p.by) ? p.by : user.id;
       else {
         // Everyone creates exactly one profile: their own.
-        if (p.id !== user.id || p.uid !== user.id) deny('Only an admin can add other players.');
+        if (p.uid !== user.id) deny('Only an admin can add other players.');
         next.by = user.id;
       }
     } else {
@@ -259,46 +260,262 @@ function apply(s: Snapshot, c: Changes, user: User): Snapshot {
 
 /** What the apps get. */
 const publicState = (s: Snapshot, user: User) => ({
+  id: s.id, code: s.code, approval: s.approval, pending: isAdmin(s, user) ? s.pending : 0, owner: user.id === s.ownerUid,
   version: s.version, name: s.name, ownerUid: s.ownerUid, minBuild: s.minBuild, latestBuild: s.latestBuild, appUrl: s.appUrl, admin: isAdmin(s, user), photoStamp: s.photoStamp,
   settings: s.settings, players: s.players, matches: s.matches, tournaments: s.tournaments,
 });
-async function current(env: Env): Promise<Snapshot> {
-  const s = await load(env.DB);
-  if (!s) throw new Problem(503, 'The ladder is not set up yet.');
+const NOT_IN = 'You are not in this ladder.';
+async function current(env: Env, ladderId: string): Promise<Snapshot> {
+  const s = await load(env.DB, ladderId);
+  if (!s) throw new Problem(403, NOT_IN, { notMember: true });
   return s;
 }
+/** Is this account in this ladder? Also gives the ladder's version, so "anything new?" costs one read. */
+async function membership(env: Env, user: User, ladderId: string): Promise<{ role: string; version: number; owner: boolean }> {
+  const row = await env.DB.prepare(
+    'SELECT m.role, m.status, l.version, l.owner_user_id FROM members m JOIN ladders l ON l.id = m.ladder_id WHERE m.ladder_id = ? AND m.user_id = ?',
+  ).bind(ladderId, user.id).first<{ role: string; status: string; version: number; owner_user_id: string }>();
+  if (!row || row.status !== 'active') throw new Problem(403, row ? 'An admin of this ladder has not let you in yet.' : NOT_IN, { notMember: true });
+  const owner = row.owner_user_id === user.id;
+  return { role: owner ? 'admin' : row.role, version: row.version, owner };
+}
+const bump = (env: Env, ladderId: string) => env.DB.prepare('UPDATE ladders SET version = version + 1, updated_at = ? WHERE id = ?').bind(iso(Date.now()), ladderId);
+
+/** Ids a phone sends as new must not belong to another ladder. */
+async function checkNewIds(env: Env, before: Snapshot, after: Snapshot): Promise<void> {
+  const checks: D1PreparedStatement[] = [];
+  for (const table of ['players', 'matches', 'tournaments'] as const) {
+    const had = new Set(before[table].map((x) => x.id));
+    const fresh = after[table].map((x) => x.id).filter((id) => !had.has(id));
+    if (fresh.length) checks.push(env.DB.prepare(`SELECT count(*) AS n FROM ${table} WHERE id IN (SELECT value FROM json_each(?1)) AND ladder_id != ?2`).bind(JSON.stringify(fresh), after.id));
+  }
+  if (!checks.length) return;
+  const found = await env.DB.batch<{ n: number }>(checks);
+  if (found.some((r) => (r.results[0]?.n ?? 0) > 0)) throw new Problem(400, 'Something could not be saved. Close the app, open it again and try once more.');
+}
+
 /** Save `next`, with ratings and points worked out again from the results. Returns null when someone else saved first. */
 async function save(env: Env, before: Snapshot, next: Snapshot): Promise<Snapshot | null> {
   const after = withOutcome(next);
   const statements = saveStatements(env.DB, before, after, Date.now());
   if (!statements.length) return before;
+  await checkNewIds(env, before, after);
   try {
     await env.DB.batch(statements);
   } catch (error) {
-    if (/NOT NULL constraint failed: ladder.version/i.test(String(error))) return null;
+    if (/NOT NULL constraint failed: ladders.version/i.test(String(error))) return null;
     throw error;
   }
   return { ...after, version: before.version + 1 };
 }
 
 /**
- * Profiles are tied to people by email in the players table. An account without a profile gets the free
- * profile that carries its email; a profile someone took in the app gets their email written next to it.
+ * Profiles are tied to people by email in the players table. A free profile that carries an account's email
+ * becomes that account's profile, and the account joins that ladder.
  */
 async function linkByEmail(env: Env, user: User): Promise<void> {
   try {
-    const mine = await env.DB.prepare('SELECT id, email FROM players WHERE user_id = ?').bind(user.id).first<{ id: string; email: string | null }>();
-    if (mine) {
-      if (!mine.email) await env.DB.prepare('UPDATE players SET email = ? WHERE id = ?').bind(user.email, mine.id).run();
-      return;
+    await env.DB.prepare('UPDATE players SET email = ?1 WHERE user_id = ?2 AND email IS NULL').bind(user.email, user.id).run();
+    const free = await env.DB.prepare(
+      `SELECT id, ladder_id FROM players p WHERE user_id IS NULL AND email IS NOT NULL AND lower(trim(email)) = ?1
+       AND NOT EXISTS (SELECT 1 FROM players o WHERE o.ladder_id = p.ladder_id AND o.user_id = ?2)`,
+    ).bind(user.email, user.id).all<{ id: string; ladder_id: string }>();
+    const done = new Set<string>();
+    for (const row of free.results) {
+      if (done.has(row.ladder_id)) continue;
+      done.add(row.ladder_id);
+      await env.DB.batch([
+        env.DB.prepare('UPDATE players SET user_id = ?1 WHERE id = ?2 AND user_id IS NULL').bind(user.id, row.id),
+        env.DB.prepare("INSERT INTO members (ladder_id, user_id, role, status, joined_at) VALUES (?1, ?2, 'member', 'active', ?3) ON CONFLICT(ladder_id, user_id) DO UPDATE SET status = 'active'").bind(row.ladder_id, user.id, iso(Date.now())),
+        bump(env, row.ladder_id),
+      ]);
     }
-    const r = await env.DB.prepare(
-      'UPDATE players SET user_id = ?1 WHERE id = (SELECT id FROM players WHERE user_id IS NULL AND email IS NOT NULL AND lower(trim(email)) = ?2 LIMIT 1)',
-    ).bind(user.id, user.email).run();
-    if (r.meta.changes) await env.DB.prepare('UPDATE ladder SET version = version + 1, updated_at = ? WHERE id = 1').bind(iso(Date.now())).run();
   } catch (error) {
     console.error('link by email', error);
   }
+}
+
+const cleanName = (v: unknown): string => String(v ?? '').trim().replace(/\s+/g, ' ');
+const cleanCode = (v: unknown): string => String(v ?? '').trim().toLowerCase();
+function checkLadderName(name: string): void {
+  if (name.length < 2 || name.length > 40) throw new Problem(400, 'Give the ladder a name of 2 to 40 characters.');
+}
+function checkCode(code: string): void {
+  if (!/^[a-z0-9][a-z0-9_-]{2,19}$/.test(code)) throw new Problem(400, 'The code needs 3 to 20 characters: letters, numbers, - or _, without spaces.');
+}
+const TAKEN = 'This code is already used by another ladder. Choose a different one.';
+type Mine = { id: string; code: string; name: string; role: string; status: string; owner: boolean; players: number };
+async function myLadders(env: Env, user: User): Promise<Mine[]> {
+  const rows = await env.DB.prepare(
+    `SELECT l.id, l.code, l.name, l.owner_user_id, m.role, m.status, (SELECT count(*) FROM players p WHERE p.ladder_id = l.id) AS players
+     FROM members m JOIN ladders l ON l.id = m.ladder_id WHERE m.user_id = ? ORDER BY m.joined_at, l.name`,
+  ).bind(user.id).all<{ id: string; code: string; name: string; owner_user_id: string; role: string; status: string; players: number }>();
+  return rows.results.map((r) => ({
+    id: r.id, code: r.status === 'active' ? r.code : '', name: r.name, role: r.owner_user_id === user.id ? 'admin' : r.role, status: r.status, owner: r.owner_user_id === user.id, players: r.players,
+  }));
+}
+
+/** Everything about one ladder. The account must be in it. */
+async function ladderApi(request: Request, env: Env, user: User & { tokenHash: string }, ladderId: string, rest: string, body: () => Promise<Record<string, unknown>>): Promise<Response> {
+  const method = request.method;
+  const me = await membership(env, user, ladderId);
+  const adminOnly = (message: string) => { if (me.role !== 'admin') throw new Problem(403, message); };
+
+  if (method === 'GET' && rest === 'state') {
+    const have = Number(new URL(request.url).searchParams.get('v') ?? 0);
+    if (have && me.version === have) return json({ same: true, version: have });
+    return json(publicState(await current(env, ladderId), user));
+  }
+
+  if (method === 'POST' && rest === 'changes') {
+    const changes = (await body()) as Changes;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = await current(env, ladderId);
+      const saved = await save(env, before, apply(before, changes, user));
+      if (!saved) continue;
+      // A profile that just became mine gets the face photo I have in another ladder.
+      const mine = saved.players.find((p) => p.uid === user.id);
+      if (mine && !before.players.some((p) => p.uid === user.id)) {
+        const copied = await env.DB.prepare(
+          `INSERT OR IGNORE INTO photos (player_id, data, updated_by, updated_at)
+           SELECT ?1, x.data, ?2, ?3 FROM photos x JOIN players p ON p.id = x.player_id WHERE p.user_id = ?2 AND p.id != ?1 ORDER BY x.updated_at DESC LIMIT 1`,
+        ).bind(mine.id, user.id, iso(Date.now())).run();
+        if (copied.meta.changes) await bump(env, ladderId).run();
+      }
+      return json(publicState(saved, user));
+    }
+    throw new Problem(409, 'Someone else was saving at the same moment. Try again.');
+  }
+
+  if (method === 'GET' && rest === 'photos') {
+    const rows = await env.DB.prepare('SELECT x.player_id, x.data FROM photos x JOIN players p ON p.id = x.player_id WHERE p.ladder_id = ?').bind(ladderId).all<{ player_id: string; data: string }>();
+    return json({ photos: Object.fromEntries(rows.results.map((r) => [r.player_id, r.data])) });
+  }
+  if (method === 'PUT' && rest.startsWith('photo/')) {
+    const id = decodeURIComponent(rest.slice('photo/'.length));
+    adminOnly('Only an admin can change face photos.');
+    const found = await env.DB.prepare('SELECT id FROM players WHERE id = ? AND ladder_id = ?').bind(id, ladderId).first();
+    if (!found) throw new Problem(404, 'This player is no longer on the ladder.');
+    const data = (await body()).data;
+    const now = iso(Date.now());
+    if (data === null) await env.DB.batch([env.DB.prepare('DELETE FROM photos WHERE player_id = ?').bind(id), bump(env, ladderId)]);
+    else {
+      if (typeof data !== 'string' || !data.startsWith('data:image/') || data.length > 200000) throw new Problem(400, 'The photo is too big or not a picture.');
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO photos (player_id, data, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
+          .bind(id, data, user.id, now),
+        bump(env, ladderId),
+      ]);
+    }
+    return json({ ok: true });
+  }
+
+  // Admin: an account for someone else, who is then in this ladder. Or a new password for someone who forgot theirs.
+  if (method === 'POST' && rest === 'account') {
+    adminOnly('Only an admin can make accounts for other people.');
+    const b = await body();
+    const email = cleanEmail(b.email);
+    checkEmail(email);
+    const hash = await hashPassword(checkPassword(b.password));
+    const now = iso(Date.now());
+    const join = (uid: string) => env.DB.prepare("INSERT INTO members (ladder_id, user_id, role, status, joined_at) VALUES (?, ?, 'member', 'active', ?) ON CONFLICT(ladder_id, user_id) DO UPDATE SET status = 'active'").bind(ladderId, uid, now);
+    const row = await userByEmail(env, email);
+    if (row) {
+      const [app, ladder, theirs] = await env.DB.batch<Record<string, string>>([
+        env.DB.prepare('SELECT owner_user_id FROM app WHERE id = 1'),
+        env.DB.prepare('SELECT owner_user_id FROM ladders WHERE id = ?').bind(ladderId),
+        env.DB.prepare("SELECT ladder_id FROM members WHERE user_id = ?1 AND status = 'active' UNION SELECT id FROM ladders WHERE owner_user_id = ?1").bind(row.id),
+      ]);
+      const runsTheApp = app.results[0]?.owner_user_id === user.id;
+      if (row.id === ladder.results[0]?.owner_user_id && row.id !== user.id) throw new Problem(403, 'Only the person who created the ladder changes that password.');
+      // Someone who is also in another ladder keeps their password: an admin here must not be able to get into their account.
+      const ladders = theirs.results.map((r) => r.ladder_id);
+      if (!runsTheApp && row.id !== user.id) {
+        if (!ladders.includes(ladderId)) throw new Problem(409, 'This email already has an account. Give them the ladder code: they join with it themselves.');
+        if (ladders.some((id) => id !== ladderId)) throw new Problem(403, 'This person is also in another ladder, so you can\'t set their password.');
+      }
+      await env.DB.batch([
+        env.DB.prepare('UPDATE users SET password_hash = ?, from_firebase = 0, failed_logins = 0, locked_until = NULL WHERE id = ?').bind(hash, row.id),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(row.id, user.tokenHash),
+        join(row.id),
+      ]);
+      return json({ uid: row.id, existed: true });
+    }
+    const id = random(14);
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO users (id, email, password_hash, from_firebase, created_at, created_by) VALUES (?, ?, ?, 0, ?, ?)').bind(id, email, hash, now, user.id),
+      join(id),
+    ]);
+    return json({ uid: id, existed: false });
+  }
+
+  // Admin: who is in the ladder, and who is waiting to be let in.
+  if (method === 'GET' && rest === 'people') {
+    adminOnly('Only an admin sees this list.');
+    const rows = await env.DB.prepare(
+      `SELECT m.user_id AS uid, u.email, m.role, m.status, p.name AS player, l.owner_user_id AS owner
+       FROM members m JOIN users u ON u.id = m.user_id JOIN ladders l ON l.id = m.ladder_id
+       LEFT JOIN players p ON p.ladder_id = m.ladder_id AND p.user_id = m.user_id
+       WHERE m.ladder_id = ? ORDER BY m.status DESC, lower(coalesce(p.name, u.email))`,
+    ).bind(ladderId).all<{ uid: string; email: string; role: string; status: string; player: string | null; owner: string }>();
+    return json({ people: rows.results.map((r) => ({ uid: r.uid, email: r.email, role: r.uid === r.owner ? 'admin' : r.role, status: r.status, player: r.player, owner: r.uid === r.owner })) });
+  }
+  if (method === 'POST' && rest === 'people') {
+    adminOnly('Only an admin can do this.');
+    const b = await body();
+    const uid = String(b.uid ?? '');
+    const target = await env.DB.prepare('SELECT m.role, m.status, l.owner_user_id AS owner FROM members m JOIN ladders l ON l.id = m.ladder_id WHERE m.ladder_id = ? AND m.user_id = ?')
+      .bind(ladderId, uid).first<{ role: string; status: string; owner: string }>();
+    if (!target) throw new Problem(404, 'This person is no longer in the list.');
+    const where = 'WHERE ladder_id = ?1 AND user_id = ?2';
+    let change: D1PreparedStatement;
+    if (b.action === 'approve') change = env.DB.prepare(`UPDATE members SET status = 'active' ${where}`);
+    else {
+      if (uid === target.owner) throw new Problem(403, 'The person who created the ladder always stays its admin.');
+      if (uid === user.id) throw new Problem(400, 'You can\'t do this to yourself.');
+      // Among admins, only the one who created the ladder removes or changes another admin.
+      if (target.role === 'admin' && !me.owner) throw new Problem(403, 'Only the person who created the ladder can change or remove another admin.');
+      if (b.action === 'remove') change = env.DB.prepare(`DELETE FROM members ${where}`);
+      else if (b.action === 'admin' || b.action === 'member') {
+        if (target.status !== 'active') throw new Problem(400, 'Let this person in first.');
+        change = env.DB.prepare(`UPDATE members SET role = '${b.action}' ${where}`);
+      } else throw new Problem(400, 'The request could not be read.');
+    }
+    await env.DB.batch([change.bind(ladderId, uid), bump(env, ladderId)]);
+    return json({ ok: true });
+  }
+
+  // Admin: the ladder's name, its code, and whether new people wait to be let in.
+  if (method === 'POST' && rest === 'ladder') {
+    adminOnly('Only an admin can change the ladder.');
+    const b = await body();
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    if (b.name !== undefined) { const name = cleanName(b.name); checkLadderName(name); sets.push('name = ?'); values.push(name); }
+    if (b.code !== undefined) {
+      const code = cleanCode(b.code);
+      checkCode(code);
+      if (await env.DB.prepare('SELECT id FROM ladders WHERE code = ? AND id != ?').bind(code, ladderId).first()) throw new Problem(409, TAKEN);
+      sets.push('code = ?'); values.push(code);
+    }
+    if (b.approval !== undefined) { sets.push('approval = ?'); values.push(b.approval === true ? 1 : 0); }
+    if (!sets.length) throw new Problem(400, 'Nothing to change.');
+    try {
+      await env.DB.prepare(`UPDATE ladders SET ${sets.join(', ')}, version = version + 1, updated_at = ? WHERE id = ?`).bind(...values, iso(Date.now()), ladderId).run();
+    } catch (error) {
+      if (/UNIQUE/i.test(String(error))) throw new Problem(409, TAKEN);
+      throw error;
+    }
+    return json({ ok: true });
+  }
+
+  if (method === 'POST' && rest === 'leave') {
+    if (me.owner) throw new Problem(400, 'You created this ladder, so you can\'t leave it.');
+    await env.DB.batch([env.DB.prepare('DELETE FROM members WHERE ladder_id = ? AND user_id = ?').bind(ladderId, user.id), bump(env, ladderId)]);
+    return json({ ok: true });
+  }
+
+  throw new Problem(404, 'Not found.');
 }
 
 async function api(request: Request, env: Env, path: string): Promise<Response> {
@@ -327,84 +544,76 @@ async function api(request: Request, env: Env, path: string): Promise<Response> 
     if (!row?.password_hash || typeof b.password !== 'string' || !(await passwordMatches(b.password, row.password_hash))) throw new Problem(401, 'The password is not right.');
     if (email === row.email) throw new Problem(400, 'That is already your email.');
     if (await userByEmail(env, email)) throw new Problem(409, 'Another account already uses this email.');
-    const now = iso(Date.now());
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET email = ?, from_firebase = 0 WHERE id = ?').bind(email, user.id),
       env.DB.prepare('UPDATE players SET email = ? WHERE user_id = ?').bind(email, user.id),
-      // An admin stays an admin under the new email.
-      env.DB.prepare('UPDATE admins SET email = ? WHERE email = ?').bind(email, row.email),
       // Other phones logged in with the old email have to log in again.
       env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').bind(user.id, user.tokenHash),
-      env.DB.prepare('UPDATE ladder SET version = version + 1, updated_at = ? WHERE id = 1').bind(now),
     ]);
     return json({ account: { uid: user.id, email } });
   }
 
-  if (method === 'GET' && path === '/api/state') {
+  // The ladders I am in, and what I called myself last time, to start a profile in a new ladder with.
+  if (method === 'GET' && path === '/api/ladders') {
     await linkByEmail(env, user);
-    const have = Number(new URL(request.url).searchParams.get('v') ?? 0);
-    if (have) {
-      const row = await env.DB.prepare('SELECT version FROM ladder WHERE id = 1').first<{ version: number }>();
-      if (row && row.version === have) return json({ same: true, version: have });
-    }
-    return json(publicState(await current(env), user));
+    const [ladders, profile, app] = await Promise.all([
+      myLadders(env, user),
+      env.DB.prepare('SELECT name, start_level, side FROM players WHERE user_id = ? ORDER BY updated_at DESC LIMIT 1').bind(user.id).first<{ name: string; start_level: string; side: string }>(),
+      env.DB.prepare('SELECT min_build, latest_build, app_download_url FROM app WHERE id = 1').first<{ min_build: number; latest_build: number; app_download_url: string | null }>(),
+    ]);
+    return json({
+      ladders, profile: profile ? { name: profile.name, start: profile.start_level === 'Platinum' ? 3 : profile.start_level === 'Gold' ? 2 : 1, side: profile.side } : null,
+      minBuild: app?.min_build ?? 0, latestBuild: app?.latest_build ?? 0, appUrl: app?.app_download_url ?? null,
+    });
   }
-
-  if (method === 'POST' && path === '/api/changes') {
-    const changes = (await body()) as Changes;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const before = await current(env);
-      const saved = await save(env, before, apply(before, changes, user));
-      if (saved) return json(publicState(saved, user));
-    }
-    throw new Problem(409, 'Someone else was saving at the same moment. Try again.');
-  }
-
-  if (method === 'GET' && path === '/api/photos') {
-    const rows = await env.DB.prepare('SELECT player_id, data FROM photos').all<{ player_id: string; data: string }>();
-    return json({ photos: Object.fromEntries(rows.results.map((r) => [r.player_id, r.data])) });
-  }
-  if (method === 'PUT' && path.startsWith('/api/photo/')) {
-    const id = decodeURIComponent(path.slice('/api/photo/'.length));
-    const s = await current(env);
-    if (!isAdmin(s, user)) throw new Problem(403, 'Only an admin can change face photos.');
-    if (!s.players.some((p) => p.id === id)) throw new Problem(404, 'This player is no longer on the ladder.');
-    const data = (await body()).data;
-    const now = iso(Date.now());
-    const bump = env.DB.prepare('UPDATE ladder SET version = version + 1, updated_at = ? WHERE id = 1').bind(now);
-    if (data === null) await env.DB.batch([env.DB.prepare('DELETE FROM photos WHERE player_id = ?').bind(id), bump]);
-    else {
-      if (typeof data !== 'string' || !data.startsWith('data:image/') || data.length > 200000) throw new Problem(400, 'The photo is too big or not a picture.');
-      await env.DB.batch([
-        env.DB.prepare('INSERT INTO photos (player_id, data, updated_by, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(player_id) DO UPDATE SET data = excluded.data, updated_by = excluded.updated_by, updated_at = excluded.updated_at')
-          .bind(id, data, user.id, now),
-        bump,
-      ]);
-    }
-    return json({ ok: true });
-  }
-
-  // Admin: an account for someone else, or a new password for an account that exists.
-  if (method === 'POST' && path === '/api/account') {
-    const s = await current(env);
-    if (!isAdmin(s, user)) throw new Problem(403, 'Only an admin can make accounts for other people.');
+  // A new ladder. Whoever creates it writes its code and is its admin.
+  if (method === 'POST' && path === '/api/ladders') {
     const b = await body();
-    const email = cleanEmail(b.email);
-    checkEmail(email);
-    const hash = await hashPassword(checkPassword(b.password));
-    const row = await userByEmail(env, email);
-    if (row) {
-      if (row.id === s.ownerUid && user.id !== s.ownerUid) throw new Problem(403, 'Only the main admin changes that password.');
+    const name = cleanName(b.name);
+    const code = cleanCode(b.code);
+    checkLadderName(name);
+    checkCode(code);
+    if (await env.DB.prepare('SELECT id FROM ladders WHERE code = ?').bind(code).first()) throw new Problem(409, TAKEN);
+    const id = random(8);
+    const now = iso(Date.now());
+    try {
       await env.DB.batch([
-        env.DB.prepare('UPDATE users SET password_hash = ?, from_firebase = 0, failed_logins = 0, locked_until = NULL WHERE id = ?').bind(hash, row.id),
-        env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(row.id),
+        env.DB.prepare('INSERT INTO ladders (id, code, name, owner_user_id, approval, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(id, code, name, user.id, b.approval === true ? 1 : 0, now, now),
+        env.DB.prepare("INSERT INTO members (ladder_id, user_id, role, status, joined_at) VALUES (?, ?, 'admin', 'active', ?)").bind(id, user.id, now),
       ]);
-      return json({ uid: row.id, existed: true });
+    } catch (error) {
+      if (/UNIQUE/i.test(String(error))) throw new Problem(409, TAKEN);
+      throw error;
     }
-    const id = random(14);
-    await env.DB.prepare('INSERT INTO users (id, email, password_hash, from_firebase, created_at) VALUES (?, ?, ?, 0, ?)').bind(id, email, hash, iso(Date.now())).run();
-    return json({ uid: id, existed: false });
+    return json({ ladder: { id, code, name, role: 'admin', status: 'active', owner: true, players: 0 } });
   }
+  // Join a ladder with its code.
+  if (method === 'POST' && path === '/api/join') {
+    const code = cleanCode((await body()).code);
+    const ladder = code ? await env.DB.prepare('SELECT id, approval FROM ladders WHERE code = ?').bind(code).first<{ id: string; approval: number }>() : null;
+    if (!ladder) throw new Problem(404, 'There is no ladder with this code. Check the spelling.');
+    const status = ladder.approval ? 'pending' : 'active';
+    const added = await env.DB.prepare("INSERT OR IGNORE INTO members (ladder_id, user_id, role, status, joined_at) VALUES (?, ?, 'member', ?, ?)").bind(ladder.id, user.id, status, iso(Date.now())).run();
+    if (added.meta.changes) await bump(env, ladder.id).run();
+    const mine = (await myLadders(env, user)).find((l) => l.id === ladder.id);
+    return json({ ladder: mine });
+  }
+
+  const inLadder = /^\/api\/l\/([A-Za-z0-9_-]{1,40})\/(.+)$/.exec(path);
+  if (inLadder) return ladderApi(request, env, user, inLadder[1], inLadder[2], body);
+
+  // Apps from before there were many ladders (build 23 and older): they see the first ladder and are told to update.
+  if (method === 'GET' && (path === '/api/state' || path === '/api/photos')) {
+    const member = await env.DB.prepare("SELECT 1 FROM members WHERE ladder_id = 'main' AND user_id = ? AND status = 'active'").bind(user.id).first();
+    if (member) return ladderApi(request, env, user, 'main', path.slice('/api/'.length), body);
+    if (path === '/api/photos') return json({ photos: {} });
+    const app = await env.DB.prepare('SELECT min_build, latest_build, app_download_url FROM app WHERE id = 1').first<{ min_build: number; latest_build: number; app_download_url: string | null }>();
+    return json({
+      version: 1, name: 'Padel Elregala', ownerUid: '', minBuild: app?.min_build ?? 0, latestBuild: app?.latest_build ?? 0, appUrl: app?.app_download_url ?? null, admin: false, photoStamp: '',
+      settings: { cushion: 0, singlesCount: true, goldenPoint: true }, players: [], matches: [], tournaments: [],
+    });
+  }
+  if (path === '/api/changes' || path === '/api/account' || path.startsWith('/api/photo/')) throw new Problem(426, 'This version is too old. Update the app, or close the page and open it again.');
 
   throw new Problem(404, 'Not found.');
 }
@@ -416,7 +625,7 @@ export default {
     try {
       return await api(request, env, pathname);
     } catch (error) {
-      if (error instanceof Problem) return json({ error: error.message }, error.status);
+      if (error instanceof Problem) return json({ ...error.extra, error: error.message }, error.status);
       console.error(error);
       return json({ error: 'Something went wrong on the server. Try again.' }, 500);
     }

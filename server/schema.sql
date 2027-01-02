@@ -1,17 +1,25 @@
--- Padel Elregala database (Cloudflare D1, SQLite).
+-- Padel Elregala database (Cloudflare D1, SQLite). There can be many ladders; each has its own players, matches and rules.
 -- Dates are text in UTC, like 2026-12-31T18:20:11.000Z. Yes/no columns are 1/0.
 -- Results are the truth. Ratings, ranks and points are worked out by the server from the results
 -- every time something changes, and saved here so they can be read straight from the tables.
 
--- One row: the ladder itself and its ranking rules.
-CREATE TABLE IF NOT EXISTS ladder (
-  id                    INTEGER PRIMARY KEY CHECK (id = 1),
+-- One row: the app itself.
+CREATE TABLE IF NOT EXISTS app (
+  id                INTEGER PRIMARY KEY CHECK (id = 1),
+  min_build         INTEGER NOT NULL DEFAULT 0,      -- apps older than this are told to update
+  latest_build      INTEGER NOT NULL DEFAULT 0,      -- the newest Android app; older apps show "Update" with the link below
+  app_download_url  TEXT,                            -- where the newest Android app file can be downloaded
+  owner_user_id     TEXT                             -- the account that runs the app
+);
+
+-- One row per ladder: its name, the code people type to join it, and its ranking rules.
+CREATE TABLE IF NOT EXISTS ladders (
+  id                    TEXT PRIMARY KEY,
+  code                  TEXT    NOT NULL UNIQUE,     -- small letters; written by whoever created the ladder
   name                  TEXT    NOT NULL,
-  owner_user_id         TEXT    NOT NULL,            -- the main admin
+  owner_user_id         TEXT    NOT NULL,            -- who created it: the main admin
+  approval              INTEGER NOT NULL DEFAULT 0,  -- 0: anyone with the code is in straight away. 1: an admin lets each person in
   version               INTEGER NOT NULL DEFAULT 1,  -- goes up by one with every change; phones ask "anything newer than N?"
-  min_build             INTEGER NOT NULL DEFAULT 0,  -- apps older than this are told to update
-  latest_build          INTEGER NOT NULL DEFAULT 0,  -- the newest Android app; older apps show "Update" with the link below
-  app_download_url      TEXT,                        -- where the newest Android app file can be downloaded
   cushion               INTEGER NOT NULL DEFAULT 0,  -- points of protection before dropping a rank (0, 20 or 40)
   singles_count         INTEGER NOT NULL DEFAULT 1,
   golden_point          INTEGER NOT NULL DEFAULT 1,
@@ -21,8 +29,20 @@ CREATE TABLE IF NOT EXISTS ladder (
   max_points_best_of_9  INTEGER NOT NULL DEFAULT 60,
   score_counts          INTEGER NOT NULL DEFAULT 0,  -- 1: a 3-0 win is worth more than a 3-2 win
   partner_split         INTEGER NOT NULL DEFAULT 1,  -- 1: the stronger partner takes more of a loss
+  created_at            TEXT    NOT NULL,
   updated_at            TEXT    NOT NULL
 );
+
+-- Who is in which ladder. To make someone an admin of a ladder, set role to admin on their row.
+CREATE TABLE IF NOT EXISTS members (
+  ladder_id  TEXT NOT NULL REFERENCES ladders(id) ON DELETE CASCADE,
+  user_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role       TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member')),
+  status     TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending')),  -- pending: asked to join, waiting for an admin
+  joined_at  TEXT NOT NULL,
+  PRIMARY KEY (ladder_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS members_user ON members(user_id);
 
 -- Login accounts.
 CREATE TABLE IF NOT EXISTS users (
@@ -33,7 +53,8 @@ CREATE TABLE IF NOT EXISTS users (
   failed_logins  INTEGER NOT NULL DEFAULT 0,
   locked_until   TEXT,
   created_at     TEXT NOT NULL,
-  last_login_at  TEXT
+  last_login_at  TEXT,
+  created_by     TEXT                                -- the admin who made this account for someone, if any
 );
 
 -- Phones and browsers that are logged in.
@@ -45,14 +66,9 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 
--- Extra admins. Add a row with someone's login email (small letters) to make them an admin.
-CREATE TABLE IF NOT EXISTS admins (
-  email     TEXT PRIMARY KEY,
-  added_at  TEXT NOT NULL
-);
-
 CREATE TABLE IF NOT EXISTS players (
   id           TEXT PRIMARY KEY,
+  ladder_id    TEXT NOT NULL DEFAULT 'main',         -- the ladder this player is on. Someone in two ladders has a row in each
   name         TEXT NOT NULL,
   start_level  TEXT NOT NULL CHECK (start_level IN ('Silver', 'Gold', 'Platinum')),
   side         TEXT NOT NULL DEFAULT 'Both' CHECK (side IN ('Left', 'Right', 'Both')),
@@ -70,7 +86,8 @@ CREATE TABLE IF NOT EXISTS players (
   created_at   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
 );
-CREATE UNIQUE INDEX IF NOT EXISTS players_user ON players(user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS players_ladder_user ON players(ladder_id, user_id) WHERE user_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS players_ladder ON players(ladder_id);
 
 -- Face photos, apart from the players so the ladder stays light.
 CREATE TABLE IF NOT EXISTS photos (
@@ -82,6 +99,7 @@ CREATE TABLE IF NOT EXISTS photos (
 
 CREATE TABLE IF NOT EXISTS tournaments (
   id                TEXT PRIMARY KEY,
+  ladder_id         TEXT NOT NULL DEFAULT 'main',
   name              TEXT NOT NULL,
   format            TEXT NOT NULL CHECK (format IN ('americano', 'mexicano', 'robin', 'knockout')),
   players_per_side  INTEGER NOT NULL CHECK (players_per_side IN (1, 2)),
@@ -131,6 +149,7 @@ CREATE TABLE IF NOT EXISTS tournament_slots (
 
 CREATE TABLE IF NOT EXISTS matches (
   id                TEXT PRIMARY KEY,
+  ladder_id         TEXT NOT NULL DEFAULT 'main',
   tournament_id     TEXT REFERENCES tournaments(id) ON DELETE CASCADE,
   round             INTEGER,
   court             INTEGER,
@@ -151,6 +170,8 @@ CREATE TABLE IF NOT EXISTS matches (
   created_by        TEXT
 );
 CREATE INDEX IF NOT EXISTS matches_tournament ON matches(tournament_id);
+CREATE INDEX IF NOT EXISTS matches_ladder ON matches(ladder_id);
+CREATE INDEX IF NOT EXISTS tournaments_ladder ON tournaments(ladder_id);
 
 -- The score of a finished match. One row for a best-of-games match, one row per set otherwise.
 CREATE TABLE IF NOT EXISTS match_sets (
@@ -176,25 +197,41 @@ CREATE TABLE IF NOT EXISTS match_points (
 CREATE INDEX IF NOT EXISTS match_points_player ON match_points(player_id);
 
 -- Ready-made tables to look at.
+CREATE VIEW IF NOT EXISTS view_ladders AS
+  SELECT l.name AS ladder, l.code, u.email AS created_by,
+         (SELECT count(*) FROM members m WHERE m.ladder_id = l.id AND m.status = 'active') AS people,
+         (SELECT count(*) FROM players p WHERE p.ladder_id = l.id) AS players,
+         (SELECT count(*) FROM matches x WHERE x.ladder_id = l.id) AS matches, l.created_at
+  FROM ladders l LEFT JOIN users u ON u.id = l.owner_user_id ORDER BY l.created_at;
+
+CREATE VIEW IF NOT EXISTS view_members AS
+  SELECT l.name AS ladder, u.email, m.role, m.status, p.name AS player, m.joined_at
+  FROM members m JOIN ladders l ON l.id = m.ladder_id JOIN users u ON u.id = m.user_id
+  LEFT JOIN players p ON p.ladder_id = m.ladder_id AND p.user_id = m.user_id
+  ORDER BY l.name, m.role, u.email;
+
 CREATE VIEW IF NOT EXISTS view_ladder AS
-  SELECT row_number() OVER (ORDER BY rating DESC, name) AS place, name, rating, rank, played, wins, draws, losses, start_level, side, away
-  FROM players;
+  SELECT l.name AS ladder, row_number() OVER (PARTITION BY p.ladder_id ORDER BY p.rating DESC, p.name) AS place,
+         p.name, p.rating, p.rank, p.played, p.wins, p.draws, p.losses, p.start_level, p.side, p.away
+  FROM players p JOIN ladders l ON l.id = p.ladder_id ORDER BY l.name, place;
 
 CREATE VIEW IF NOT EXISTS view_matches AS
-  SELECT m.planned_at, t.name AS tournament, m.round, m.court, m.format,
+  SELECT l.name AS ladder, m.planned_at, t.name AS tournament, m.round, m.court, m.format,
          trim(coalesce(a1.name, '') || ' + ' || coalesce(a2.name, ''), ' +') AS team_a,
          trim(coalesce(b1.name, '') || ' + ' || coalesce(b2.name, ''), ' +') AS team_b,
          m.result, m.winner, m.status, m.ranked, m.finished_at, m.id
   FROM matches m
+  JOIN ladders l ON l.id = m.ladder_id
   LEFT JOIN tournaments t ON t.id = m.tournament_id
   LEFT JOIN players a1 ON a1.id = m.team_a_player1 LEFT JOIN players a2 ON a2.id = m.team_a_player2
   LEFT JOIN players b1 ON b1.id = m.team_b_player1 LEFT JOIN players b2 ON b2.id = m.team_b_player2
-  ORDER BY coalesce(m.play_order, 9e18), m.planned_at;
+  ORDER BY l.name, coalesce(m.play_order, 9e18), m.planned_at;
 
 CREATE VIEW IF NOT EXISTS view_points AS
-  SELECT m.finished_at, t.name AS tournament, p.name AS player, mp.team, m.result, mp.points, mp.rating_before, mp.rating_after, mp.rank_after
+  SELECT l.name AS ladder, m.finished_at, t.name AS tournament, p.name AS player, mp.team, m.result, mp.points, mp.rating_before, mp.rating_after, mp.rank_after
   FROM match_points mp
   JOIN matches m ON m.id = mp.match_id
+  JOIN ladders l ON l.id = m.ladder_id
   JOIN players p ON p.id = mp.player_id
   LEFT JOIN tournaments t ON t.id = m.tournament_id
-  ORDER BY m.play_order, mp.team, p.name;
+  ORDER BY l.name, m.play_order, mp.team, p.name;

@@ -11,11 +11,8 @@ import {
 import { loadLocalPhotos, saveLocalPhoto, setAllPhotos, setOnePhoto } from '@/photos';
 
 const KEY = 'padel-ladder/data'; // the ladder that lives on this phone only
-const DEVICE = 'padel-ladder/device'; // which shared group this phone is in, and who "me" is there
+const DEVICE = 'padel-ladder/device'; // which ladder this phone has open, and who "me" is there
 const CACHE = 'padel-ladder/group-cache';
-/** The one ladder everybody shares once they are logged in. */
-const MAIN = process.env.EXPO_PUBLIC_LADDER || 'PADEL001'; // another ladder only for testing
-const MAIN_NAME = 'Padel Elregala';
 
 export const newId = (): string => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
@@ -54,17 +51,24 @@ function problemWith(d: unknown): string | null {
   return null;
 }
 
-type Device = { groupCode: string | null; groupName?: string; me: Record<string, string | null> };
+type Device = { ladderId: string | null; ladderName?: string; me: Record<string, string | null> };
 export type SyncState = 'local' | 'connecting' | 'live' | 'offline';
-export type GroupState = { code: string; name: string; ownerUid: string };
+/** The ladder that is open. `code` is what people type to join it; `pending` is how many wait to be let in (admins only). */
+export type GroupState = { id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number };
 
 type State = {
   data: AppData;
   ready: boolean;
   /** Set when the saved data could not be read. Nothing is saved until the user decides. */
   loadError: string | null;
-  /** The shared group this phone is in, or null when the ladder lives on this phone only. */
+  /** The ladder that is open on this phone, or null while one is being chosen. */
   group: GroupState | null;
+  /** The ladders this account is in. null: not fetched yet. */
+  ladders: cloud.LadderRef[] | null;
+  /** What I called myself in another ladder, to start a profile here with. */
+  profileHint: cloud.ProfileHint | null;
+  /** Why the list of ladders could not be fetched, or why a ladder was closed. */
+  ladderError: string | null;
   uid: string | null;
   isOrganiser: boolean;
   /** The email account logged in on this phone. Needed only for shared groups. */
@@ -79,6 +83,16 @@ type State = {
   startFresh: () => void;
 
   reconnect: () => Promise<void>;
+  refreshLadders: () => Promise<cloud.LadderRef[] | null>;
+  openLadder: (id: string) => Promise<void>;
+  /** Back to the list of ladders, to open another one. */
+  closeLadder: () => Promise<void>;
+  /** Create a ladder and open it. Returns a message when it can't be done. */
+  createLadder: (name: string, code: string, approval: boolean) => Promise<string | null>;
+  /** Join a ladder with its code. `waiting` is true when an admin has to let me in first. */
+  joinLadder: (code: string) => Promise<{ error: string | null; waiting?: boolean; name?: string }>;
+  leaveLadder: () => Promise<string | null>;
+  changeLadder: (patch: { name?: string; code?: string; approval?: boolean }) => Promise<string | null>;
   register: (email: string, password: string) => Promise<string | null>;
   logIn: (email: string, password: string) => Promise<string | null>;
   sendReset: (email: string) => Promise<string | null>;
@@ -126,7 +140,7 @@ const writeCache = (code: string, get: () => AppData) => {
   cacheTimer = setTimeout(() => { const text = JSON.stringify({ code, data: get() }); queue(() => AsyncStorage.setItem(CACHE, text)); }, 1500);
 };
 
-let device: Device = { groupCode: null, me: {} };
+let device: Device = { ladderId: null, me: {} };
 const saveDevice = () => { const text = JSON.stringify(device); queue(() => AsyncStorage.setItem(DEVICE, text)); };
 let stopWatching: (() => void) | null = null;
 /** When the server last refused a change: its message stays on screen for a moment. */
@@ -165,11 +179,11 @@ export const useStore = create<State>((set, get) => {
     // The new ratings and points go to the database in the same step as the change that caused them.
     next = withStats(stamp(next, s.uid));
     set({ data: next });
-    if (next.meId !== prev.meId) { device.me[s.group.code] = next.meId; saveDevice(); }
-    writeCache(s.group.code, () => get().data);
-    const { code } = s.group;
+    if (next.meId !== prev.meId) { device.me[s.group.id] = next.meId; saveDevice(); }
+    writeCache(s.group.id, () => get().data);
+    const { id } = s.group;
     const uid = s.uid;
-    cloud.pushChanges(code, uid, prev, next).catch((error) => { refusedAt = Date.now(); set({ syncError: readable(error) }); });
+    cloud.pushChanges(id, uid, prev, next).catch((error) => { refusedAt = Date.now(); set({ syncError: readable(error) }); });
   };
 
   const patchMatch = (d: AppData, id: string, patch: Partial<Match>): AppData => ({
@@ -194,20 +208,56 @@ export const useStore = create<State>((set, get) => {
       tournaments: (tournaments) => { set((s) => ({ data: { ...s.data, tournaments } })); writeCache(code, () => get().data); },
       photos: setAllPhotos,
       group: (info) => {
-        if (!info) return set({ syncError: 'The ladder is not set up yet. It starts when the admin logs in for the first time.' });
-        if (device.groupName !== info.name) { device.groupName = info.name; saveDevice(); }
+        if (!info) return;
+        if (device.ladderName !== info.name) { device.ladderName = info.name; saveDevice(); }
         set((s) => ({
           updateNeeded: Platform.OS !== 'web' && (info.minBuild ?? 0) > cloud.BUILD,
           updateUrl: Platform.OS !== 'web' && info.appUrl && Math.max(info.latestBuild, info.minBuild) > cloud.BUILD ? info.appUrl : null,
-          group: { code, name: info.name, ownerUid: info.ownerUid },
+          group: { id: code, code: info.code, name: info.name, ownerUid: info.ownerUid, owner: info.owner, approval: info.approval, pending: info.pending },
           data: JSON.stringify(s.data.settings) === JSON.stringify(info.settings) ? s.data : { ...s.data, settings: info.settings },
           isOrganiser: info.admin,
         }));
       },
       live: (fromServer) => set({ sync: fromServer ? 'live' : 'offline', ...(fromServer && Date.now() - refusedAt > 8000 ? { syncError: null } : {}) }),
       signedOut: () => set((s) => ({ account: null, uid: null, isOrganiser: false, sync: 'offline', syncError: 'Log in again.', data: { ...s.data, meId: null } })),
+      notMember: (message) => { leave(message); },
       error: (message) => set({ sync: 'offline', syncError: readable(message) }),
     });
+  };
+
+  /** Close the open ladder and show the list again. */
+  const leave = async (message: string | null) => {
+    try { stopWatching?.(); } catch { /* already stopped */ }
+    stopWatching = null;
+    device.ladderId = null; device.ladderName = undefined; saveDevice();
+    setAllPhotos({});
+    set({ group: null, data: emptyData(), isOrganiser: false, sync: 'offline', syncError: null, ladderError: message });
+    await fetchLadders();
+  };
+  const fetchLadders = async (): Promise<cloud.LadderRef[] | null> => {
+    try {
+      const mine = await cloud.myLadders();
+      set((s) => ({
+        ladders: mine.ladders, profileHint: mine.profile, ladderError: s.group ? null : s.ladderError,
+        ...(s.group ? {} : {
+          updateNeeded: Platform.OS !== 'web' && mine.minBuild > cloud.BUILD,
+          updateUrl: Platform.OS !== 'web' && mine.appUrl && Math.max(mine.latestBuild, mine.minBuild) > cloud.BUILD ? mine.appUrl : null,
+        }),
+      }));
+      return mine.ladders;
+    } catch (error) {
+      if ((error as { status?: number }).status === 401) {
+        await cloud.logOut().catch(() => undefined);
+        set({ account: null, uid: null, ladders: null });
+      } else set({ ladderError: readable(error) });
+      return null;
+    }
+  };
+  /** After logging in: someone who is in exactly one ladder goes straight to it. */
+  const enter = async () => {
+    set({ ladderError: null });
+    const list = await fetchLadders();
+    if (list && !get().group && list.length === 1 && list[0].status === 'active') await openGroup(list[0].id, list[0].name);
   };
 
   /** Sign in and start following the group. Works again later if the phone is offline now. */
@@ -247,9 +297,10 @@ export const useStore = create<State>((set, get) => {
     }
   };
 
-  const openGroup = async (code: string, name: string, ownerUid: string, settings: Settings | null) => {
+  const openGroup = async (code: string, name: string) => {
+    if (device.ladderId !== code || device.ladderName !== name) { device.ladderId = code; device.ladderName = name; saveDevice(); }
     // Show the last seen copy straight away, then let the live data replace it.
-    let data: AppData = { ...emptyData(), ...(settings ? { settings } : {}) };
+    let data: AppData = emptyData();
     try {
       const cached = JSON.parse((await AsyncStorage.getItem(CACHE)) ?? 'null') as { code: string; data: AppData } | null;
       if (cached && cached.code === code && !problemWith(cached.data)) data = cached.data;
@@ -258,7 +309,7 @@ export const useStore = create<State>((set, get) => {
     }
     data = { ...data, meId: null };
     setAllPhotos({});
-    set({ data, ready: true, loadError: null, group: { code, name, ownerUid }, isOrganiser: false, syncError: null });
+    set({ data, ready: true, loadError: null, group: { id: code, code: '', name, ownerUid: '', owner: false, approval: false, pending: 0 }, isOrganiser: false, syncError: null, ladderError: null });
     await connect(code);
   };
 
@@ -267,6 +318,9 @@ export const useStore = create<State>((set, get) => {
     ready: false,
     loadError: null,
     group: null,
+    ladders: null,
+    profileHint: null,
+    ladderError: null,
     uid: null,
     isOrganiser: false,
     account: null,
@@ -278,13 +332,20 @@ export const useStore = create<State>((set, get) => {
     load: async () => {
       try {
         const saved = JSON.parse((await AsyncStorage.getItem(DEVICE)) ?? 'null') as Device | null;
-        if (saved) device = { groupCode: saved.groupCode ?? null, me: saved.me ?? {} };
+        if (saved) device = { ladderId: saved.ladderId ?? null, ladderName: saved.ladderName, me: saved.me ?? {} };
       } catch {
-        device = { groupCode: null, me: {} };
+        device = { ladderId: null, me: {} };
       }
-      // With the online ladder switched on, everyone logs in and shares one ladder.
-      if (cloud.cloudAvailable()) return openGroup(MAIN, MAIN_NAME, '', null);
-      return openLocal();
+      if (!cloud.cloudAvailable()) return openLocal();
+      // Everyone logs in, then opens one of their ladders. The one that was open last time comes back by itself.
+      const account = await cloud.currentAccount().catch(() => null);
+      set({ account, uid: account?.uid ?? null });
+      if (account && device.ladderId) {
+        fetchLadders();
+        return openGroup(device.ladderId, device.ladderName ?? '');
+      }
+      set({ ready: true, loadError: null, group: null, sync: 'offline', isOrganiser: false });
+      if (account) await enter();
     },
     startFresh: () => {
       const data = emptyData();
@@ -293,15 +354,71 @@ export const useStore = create<State>((set, get) => {
     },
 
     reconnect: async () => {
-      const code = get().group?.code;
-      if (code) await connect(code);
+      const id = get().group?.id;
+      if (id) await connect(id);
+      else await enter();
+    },
+    refreshLadders: () => fetchLadders(),
+    openLadder: async (id) => {
+      const found = get().ladders?.find((l) => l.id === id);
+      await cloud.settle();
+      await openGroup(id, found?.name ?? '');
+    },
+    closeLadder: async () => {
+      await cloud.settle();
+      await leave(null);
+    },
+    createLadder: async (name, code, approval) => {
+      try {
+        const made = await cloud.createLadder(name, code, approval);
+        set((s) => ({ ladders: [...(s.ladders ?? []), made] }));
+        await openGroup(made.id, made.name);
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
+    },
+    joinLadder: async (code) => {
+      try {
+        const joined = await cloud.joinLadder(code);
+        await fetchLadders();
+        if (joined.status !== 'active') return { error: null, waiting: true, name: joined.name };
+        await openGroup(joined.id, joined.name);
+        return { error: null, name: joined.name };
+      } catch (error) {
+        return { error: readable(error) };
+      }
+    },
+    leaveLadder: async () => {
+      const id = get().group?.id;
+      if (!id) return null;
+      try {
+        await cloud.settle();
+        await cloud.leaveLadder(id);
+        await leave(null);
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
+    },
+    changeLadder: async (patch) => {
+      const id = get().group?.id;
+      if (!id) return null;
+      try {
+        await cloud.changeLadder(id, patch);
+        await get().reconnect();
+        return null;
+      } catch (error) {
+        return readable(error);
+      }
     },
     register: async (email, password) => {
       try {
         const account = await cloud.register(email, password);
         set({ account, uid: account.uid, syncError: null });
-        const code = get().group?.code;
-        if (code) await connect(code);
+        const id = get().group?.id;
+        if (id) await connect(id);
+        else await enter();
         return null;
       } catch (error) {
         return readable(error);
@@ -311,8 +428,9 @@ export const useStore = create<State>((set, get) => {
       try {
         const account = await cloud.logIn(email, password);
         set({ account, uid: account.uid, syncError: null });
-        const code = get().group?.code;
-        if (code) await connect(code);
+        const id = get().group?.id;
+        if (id) await connect(id);
+        else await enter();
         return null;
       } catch (error) {
         return readable(error);
@@ -338,7 +456,10 @@ export const useStore = create<State>((set, get) => {
     logOut: async () => {
       try { stopWatching?.(); } catch { /* already stopped */ }
       stopWatching = null;
-      set((s) => ({ account: null, uid: null, isOrganiser: false, sync: 'offline', syncError: null, data: { ...s.data, meId: null } }));
+      await cloud.settle();
+      device.ladderId = null; device.ladderName = undefined; saveDevice();
+      setAllPhotos({});
+      set({ account: null, uid: null, isOrganiser: false, sync: 'offline', syncError: null, group: null, ladders: null, profileHint: null, ladderError: null, data: emptyData() });
       await cloud.logOut().catch((error) => console.warn('log out', error));
     },
 
@@ -349,7 +470,8 @@ export const useStore = create<State>((set, get) => {
       if (!clean) return 'Type your name.';
       if (s.data.players.some((p) => p.name.toLowerCase() === clean.toLowerCase())) return `There is already a player called ${clean}. Add a letter of your family name.`;
       const uid = s.uid;
-      commit((d) => ({ ...d, meId: uid, players: [...d.players, { id: uid, uid, name: clean, start, side, away: false }] }));
+      const id = newId();
+      commit((d) => ({ ...d, meId: id, players: [...d.players, { id, uid, name: clean, start, side, away: false }] }));
       return null;
     },
     claimProfile: (id) => {
@@ -370,10 +492,11 @@ export const useStore = create<State>((set, get) => {
       if (s.data.players.some((p) => p.name.toLowerCase() === clean.toLowerCase())) return `There is already a player called ${clean}.`;
       if (password.length < 6) return 'The password needs at least 6 characters.';
       try {
-        const { uid, existed } = await cloud.makeAccount(email, password);
-        if (get().data.players.some((p) => p.id === uid || p.uid === uid))
+        if (!s.group) return 'Open a ladder first.';
+        const { uid, existed } = await cloud.makeAccount(s.group.id, email, password);
+        if (get().data.players.some((p) => p.uid === uid))
           return existed ? 'This email already has a profile on the ladder. Its password is now the one you typed.' : 'This email already has a profile on the ladder.';
-        commit((d) => ({ ...d, players: [...d.players, { id: uid, uid, name: clean, start, side, away: false }] }));
+        commit((d) => ({ ...d, players: [...d.players, { id: newId(), uid, name: clean, start, side, away: false }] }));
         return null;
       } catch (error) {
         return readable(error);
@@ -410,7 +533,7 @@ export const useStore = create<State>((set, get) => {
       if (!s.group) return saveLocalPhoto(id, dataUri);
       if (!s.uid || !s.isOrganiser) return;
       setOnePhoto(id, dataUri);
-      await cloud.savePhoto(s.group.code, id, dataUri, s.uid).catch((error) => set({ syncError: readable(error) }));
+      await cloud.savePhoto(s.group.id, id, dataUri, s.uid).catch((error) => set({ syncError: readable(error) }));
     },
     deletePlayer: (id) => {
       const d = get().data;
@@ -559,6 +682,8 @@ export function usePermissions() {
   return {
     shared: !!group,
     isOrganiser: all,
+    /** I created this ladder. */
+    isOwner: !!group?.owner,
     canScore: (m: Match) => mine(m.tournamentId ? tournaments.find((t) => t.id === m.tournamentId)?.by ?? m.by : m.by),
     scorerName: (m: Match) => nameOf(m.tournamentId ? tournaments.find((t) => t.id === m.tournamentId)?.by ?? m.by : m.by),
     canEditTournament: (t: Tournament) => mine(t.by),

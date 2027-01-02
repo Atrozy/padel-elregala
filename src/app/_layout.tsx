@@ -14,7 +14,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import { Alert } from '@/alert';
 import { cloudAvailable } from '@/cloud';
-import { CreateProfileScreen, LoginScreen, WaitingScreen } from '@/components/Gate';
+import { CreateProfileScreen, LaddersScreen, LoginScreen, WaitingScreen } from '@/components/Gate';
 import { Button, Screen, T } from '@/components/ui';
 import { useStore } from '@/store';
 import { useTheme } from '@/theme';
@@ -36,9 +36,11 @@ export default function RootLayout() {
   const updateUrl = useStore((s) => s.updateUrl);
   const hasProfile = useStore((s) => !!s.data.meId);
   const anyPlayers = useStore((s) => s.data.players.length > 0);
-  // Online: log in first, then make your own profile, then the app.
+  const inLadder = useStore((s) => !!s.group);
+  // Online: log in first, open one of your ladders, make your profile there, then the app.
   const gate = !cloudAvailable() ? null
-    : !account ? (sync === 'connecting' ? <WaitingScreen /> : <LoginScreen />)
+    : !account ? <LoginScreen />
+    : !inLadder ? <LaddersScreen />
     : hasProfile ? null
     : sync === 'live' ? <CreateProfileScreen />
     : anyPlayers && sync === 'connecting' ? null
@@ -77,7 +79,7 @@ export default function RootLayout() {
           <Screen edges={['top', 'bottom']}>
             <View style={{ flex: 1, padding: 24, justifyContent: 'center', gap: 14 }}>
               <T v="title">Update the app</T>
-              <T>The ladder now needs a newer version of Padel Elregala. Nothing is lost: your profile and results are saved online.</T>
+              <T>Padel Elregala now needs a newer version of the app. Nothing is lost: your profile and results are saved online.</T>
               {updateUrl
                 ? <Button title="Download the new version" kind="main" onPress={() => { Linking.openURL(updateUrl).catch(() => undefined); }} />
                 : <T color={t.sub}>Ask the admin for the new app file and install it.</T>}

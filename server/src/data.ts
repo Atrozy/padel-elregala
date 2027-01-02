@@ -3,15 +3,24 @@ import { computeLadder } from '../../src/engine/rating';
 import { winnerOf } from '../../src/engine/scoring';
 import type { Format, Match, Player, RoundEntry, Settings, Side, StartTier, Tournament } from '../../src/engine/types';
 
-/** Everything on the ladder, in the shapes the app works with. */
+/** Everything on one ladder, in the shapes the app works with. */
 export type PointRow = { player: string; team: 'A' | 'B'; points: number; from: number | null; to: number | null; rankFrom: string | null; rankTo: string | null };
 export type Snapshot = {
+  /** Which ladder this is. */
+  id: string;
+  /** What people type to join it. */
+  code: string;
+  /** true: an admin lets each new person in. */
+  approval: boolean;
+  /** How many people asked to join and are waiting. */
+  pending: number;
   version: number;
   name: string;
   ownerUid: string;
   minBuild: number;
   latestBuild: number;
   appUrl: string | null;
+  /** The accounts (ids) that are admins of this ladder, besides its owner. */
   admins: string[];
   /** Changes whenever a face photo changes, so phones know when to fetch the photos again. */
   photoStamp: string;
@@ -31,19 +40,20 @@ const ms = (text: unknown): number => (typeof text === 'string' ? Date.parse(tex
 const yes = (v: unknown): boolean => v === 1 || v === true;
 const bit = (v: boolean | undefined): number => (v ? 1 : 0);
 
-export async function load(db: D1Database): Promise<Snapshot | null> {
-  const [ladder, admins, players, tournaments, tPlayers, tTeams, tSlots, matches, sets, points, photos] = (await db.batch([
-    db.prepare('SELECT * FROM ladder WHERE id = 1'),
-    db.prepare('SELECT email FROM admins'),
-    db.prepare('SELECT * FROM players ORDER BY name COLLATE NOCASE'),
-    db.prepare('SELECT * FROM tournaments ORDER BY started_at'),
-    db.prepare('SELECT * FROM tournament_players ORDER BY tournament_id, position'),
-    db.prepare('SELECT * FROM tournament_teams ORDER BY tournament_id, team_no, seat'),
-    db.prepare('SELECT * FROM tournament_slots ORDER BY tournament_id, round, slot'),
-    db.prepare('SELECT * FROM matches ORDER BY planned_at'),
-    db.prepare('SELECT * FROM match_sets ORDER BY match_id, set_no'),
-    db.prepare('SELECT * FROM match_points ORDER BY match_id, team, player_id'),
-    db.prepare('SELECT count(*) AS n, max(updated_at) AS last FROM photos'),
+export async function load(db: D1Database, id: string): Promise<Snapshot | null> {
+  const [ladder, app, members, players, tournaments, tPlayers, tTeams, tSlots, matches, sets, points, photos] = (await db.batch([
+    db.prepare('SELECT * FROM ladders WHERE id = ?1').bind(id),
+    db.prepare('SELECT * FROM app WHERE id = 1'),
+    db.prepare('SELECT user_id, role, status FROM members WHERE ladder_id = ?1').bind(id),
+    db.prepare('SELECT * FROM players WHERE ladder_id = ?1 ORDER BY name COLLATE NOCASE').bind(id),
+    db.prepare('SELECT * FROM tournaments WHERE ladder_id = ?1 ORDER BY started_at').bind(id),
+    db.prepare('SELECT x.* FROM tournament_players x JOIN tournaments t ON t.id = x.tournament_id WHERE t.ladder_id = ?1 ORDER BY x.tournament_id, x.position').bind(id),
+    db.prepare('SELECT x.* FROM tournament_teams x JOIN tournaments t ON t.id = x.tournament_id WHERE t.ladder_id = ?1 ORDER BY x.tournament_id, x.team_no, x.seat').bind(id),
+    db.prepare('SELECT x.* FROM tournament_slots x JOIN tournaments t ON t.id = x.tournament_id WHERE t.ladder_id = ?1 ORDER BY x.tournament_id, x.round, x.slot').bind(id),
+    db.prepare('SELECT * FROM matches WHERE ladder_id = ?1 ORDER BY planned_at').bind(id),
+    db.prepare('SELECT x.* FROM match_sets x JOIN matches m ON m.id = x.match_id WHERE m.ladder_id = ?1 ORDER BY x.match_id, x.set_no').bind(id),
+    db.prepare('SELECT x.* FROM match_points x JOIN matches m ON m.id = x.match_id WHERE m.ladder_id = ?1 ORDER BY x.match_id, x.team, x.player_id').bind(id),
+    db.prepare('SELECT count(*) AS n, max(x.updated_at) AS last FROM photos x JOIN players p ON p.id = x.player_id WHERE p.ladder_id = ?1').bind(id),
   ])).map((r) => r.results as Row[]);
   const l = ladder[0];
   if (!l) return null;
@@ -128,9 +138,11 @@ export async function load(db: D1Database): Promise<Snapshot | null> {
   });
 
   return {
-    version: l.version as number, name: l.name as string, ownerUid: l.owner_user_id as string, minBuild: l.min_build as number, latestBuild: (l.latest_build as number) ?? 0, appUrl: (l.app_download_url as string | null) ?? null,
-    admins: admins.map((a) => a.email as string),
-    photoStamp: `${photos[0]?.n ?? 0}/${photos[0]?.last ?? ''}`,
+    id, code: l.code as string, approval: yes(l.approval), pending: members.filter((m) => m.status === 'pending').length,
+    version: l.version as number, name: l.name as string, ownerUid: l.owner_user_id as string,
+    minBuild: (app[0]?.min_build as number) ?? 0, latestBuild: (app[0]?.latest_build as number) ?? 0, appUrl: (app[0]?.app_download_url as string | null) ?? null,
+    admins: members.filter((m) => m.role === 'admin' && m.status === 'active').map((m) => m.user_id as string),
+    photoStamp: `${id}:${photos[0]?.n ?? 0}/${photos[0]?.last ?? ''}`,
     settings: {
       cushion: l.cushion as Settings['cushion'], singlesCount: yes(l.singles_count), goldenPoint: yes(l.golden_point),
       maxPoints: { g3: l.max_points_best_of_3 as number, g5: l.max_points_best_of_5 as number, g7: l.max_points_best_of_7 as number, g9: l.max_points_best_of_9 as number },
@@ -198,7 +210,7 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     const was = oldPlayers.get(p.id);
     const st = p.stats ?? { rating: 0, rank: '', played: 0, wins: 0, draws: 0, losses: 0 };
     if (was && same(was, p)) continue;
-    rows.players.push([p.id, p.name, LEVELS[p.start], p.side, bit(p.away), nil(p.uid), nil(p.by), st.rating, st.rank, st.played, st.wins, st.draws, st.losses, at, at]);
+    rows.players.push([p.id, after.id, p.name, LEVELS[p.start], p.side, bit(p.away), nil(p.uid), nil(p.by), st.rating, st.rank, st.played, st.wins, st.draws, st.losses, at, at]);
   }
 
   const oldTournaments = byId(before.tournaments);
@@ -206,7 +218,7 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     const was = oldTournaments.get(t.id);
     oldTournaments.delete(t.id);
     if (was && same(was, t)) continue;
-    rows.tournaments.push([t.id, t.name, t.format === 'stars' ? 'mexicano' : t.format, t.perSide, t.matchFormat, t.courts, bit(t.ranked), nil(t.mode), nil(t.seed), nil(t.totalRounds), iso(t.at), nil(t.by), t.fair === 'worst' ? 'worst' : null, t.format === 'stars' ? t.top ?? 0 : null, t.format === 'stars' ? t.stars ?? 0 : null]);
+    rows.tournaments.push([t.id, after.id, t.name, t.format === 'stars' ? 'mexicano' : t.format, t.perSide, t.matchFormat, t.courts, bit(t.ranked), nil(t.mode), nil(t.seed), nil(t.totalRounds), iso(t.at), nil(t.by), t.fair === 'worst' ? 'worst' : null, t.format === 'stars' ? t.top ?? 0 : null, t.format === 'stars' ? t.stars ?? 0 : null]);
     if (was) gone.tournament_children.push(t.id);
     const order = (list: string[] | undefined, id: string) => { const i = (list ?? []).indexOf(id); return i < 0 ? null : i + 1; };
     [...new Set(t.playerIds)].forEach((id, i) => rows.tournament_players.push([t.id, id, i + 1, order(t.joined, id), order(t.withdrawn, id)]));
@@ -232,7 +244,7 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     if (!was || bare(was) !== bare(m)) {
       const w = m.score ? winnerOf(m.score, m.format) : null;
       rows.matches.push([
-        m.id, nil(m.tournamentId), nil(m.round), nil(m.court), m.format, bit(m.ranked), m.a.length === 1 ? 1 : 2, nil(m.a[0]), nil(m.a[1]), nil(m.b[0]), nil(m.b[1]),
+        m.id, after.id, nil(m.tournamentId), nil(m.round), nil(m.court), m.format, bit(m.ranked), m.a.length === 1 ? 1 : 2, nil(m.a[0]), nil(m.a[1]), nil(m.b[0]), nil(m.b[1]),
         m.score && m.doneSeq !== null ? 'done' : m.history ? 'playing' : 'planned',
         m.score ? m.score.map(([a, b]) => `${a}-${b}`).join(' ') : null,
         w === null || w === undefined ? null : w === 0 ? 'A' : w === 1 ? 'B' : 'draw',
@@ -260,19 +272,23 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     out.push(db.prepare(`INSERT INTO ${table} (${columns.join(', ')}) SELECT ${picks} FROM json_each(?1) WHERE true ${conflict}`).bind(JSON.stringify(rows[table])));
   };
   const upsert = (table: string, columns: string[], keep: string[] = []) =>
-    insert(table, columns, `ON CONFLICT(id) DO UPDATE SET ${columns.filter((c) => c !== 'id' && !keep.includes(c)).map((c) => `${c} = excluded.${c}`).join(', ')}`);
+    // A row of another ladder is never touched, whatever id a phone sends.
+    insert(table, columns, `ON CONFLICT(id) DO UPDATE SET ${columns.filter((c) => c !== 'id' && c !== 'ladder_id' && !keep.includes(c)).map((c) => `${c} = excluded.${c}`).join(', ')} WHERE ${table}.ladder_id = excluded.ladder_id`);
   const remove = (table: string, column: string, ids: string[]) => {
-    if (ids.length) out.push(db.prepare(`DELETE FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?1))`).bind(JSON.stringify(ids)));
+    if (!ids.length) return;
+    const own = ['players', 'tournaments', 'matches'].includes(table) ? ' AND ladder_id = ?2' : '';
+    const st = db.prepare(`DELETE FROM ${table} WHERE ${column} IN (SELECT value FROM json_each(?1))${own}`);
+    out.push(own ? st.bind(JSON.stringify(ids), after.id) : st.bind(JSON.stringify(ids)));
   };
 
   // Players first: matches and tournaments point at them.
-  upsert('players', ['id', 'name', 'start_level', 'side', 'away', 'user_id', 'created_by', 'rating', 'rank', 'played', 'wins', 'draws', 'losses', 'created_at', 'updated_at'], ['created_at']);
-  upsert('tournaments', ['id', 'name', 'format', 'players_per_side', 'match_format', 'courts', 'ranked', 'mode', 'seed', 'total_rounds', 'started_at', 'created_by', 'fairness', 'top_group', 'star_matches']);
+  upsert('players', ['id', 'ladder_id', 'name', 'start_level', 'side', 'away', 'user_id', 'created_by', 'rating', 'rank', 'played', 'wins', 'draws', 'losses', 'created_at', 'updated_at'], ['created_at']);
+  upsert('tournaments', ['id', 'ladder_id', 'name', 'format', 'players_per_side', 'match_format', 'courts', 'ranked', 'mode', 'seed', 'total_rounds', 'started_at', 'created_by', 'fairness', 'top_group', 'star_matches']);
   for (const table of ['tournament_players', 'tournament_teams', 'tournament_slots']) remove(table, 'tournament_id', gone.tournament_children);
   insert('tournament_players', ['tournament_id', 'player_id', 'position', 'joined_order', 'withdrawn_order']);
   insert('tournament_teams', ['tournament_id', 'team_no', 'seat', 'player_id']);
   insert('tournament_slots', ['tournament_id', 'round', 'slot', 'kind', 'match_id', 'player1_id', 'player2_id']);
-  upsert('matches', ['id', 'tournament_id', 'round', 'court', 'format', 'ranked', 'players_per_side', 'team_a_player1', 'team_a_player2', 'team_b_player1', 'team_b_player2',
+  upsert('matches', ['id', 'ladder_id', 'tournament_id', 'round', 'court', 'format', 'ranked', 'players_per_side', 'team_a_player1', 'team_a_player2', 'team_b_player1', 'team_b_player2',
     'status', 'result', 'winner', 'planned_at', 'finished_at', 'play_order', 'point_log', 'created_by']);
   remove('match_sets', 'match_id', gone.match_sets);
   insert('match_sets', ['match_id', 'set_no', 'team_a', 'team_b']);
@@ -287,11 +303,11 @@ export function saveStatements(db: D1Database, before: Snapshot, after: Snapshot
     const s = after.settings;
     const max = { g3: 30, g5: 40, g7: 50, g9: 60, ...(s.maxPoints ?? {}) };
     out.push(db.prepare(
-      'UPDATE ladder SET cushion = ?, singles_count = ?, golden_point = ?, max_points_best_of_3 = ?, max_points_best_of_5 = ?, max_points_best_of_7 = ?, max_points_best_of_9 = ?, score_counts = ?, partner_split = ? WHERE id = 1',
-    ).bind(s.cushion, bit(s.singlesCount), bit(s.goldenPoint), max.g3, max.g5, max.g7, max.g9, bit(s.scoreCounts), bit(s.partnerSplit ?? true)));
+      'UPDATE ladders SET cushion = ?, singles_count = ?, golden_point = ?, max_points_best_of_3 = ?, max_points_best_of_5 = ?, max_points_best_of_7 = ?, max_points_best_of_9 = ?, score_counts = ?, partner_split = ? WHERE id = ?',
+    ).bind(s.cushion, bit(s.singlesCount), bit(s.goldenPoint), max.g3, max.g5, max.g7, max.g9, bit(s.scoreCounts), bit(s.partnerSplit ?? true), after.id));
   }
   if (!out.length) return out;
   // version is NOT NULL: when the saved version is no longer the one this save started from, this fails and nothing is written.
-  out.unshift(db.prepare('UPDATE ladder SET version = CASE WHEN version = ?1 THEN version + 1 ELSE NULL END, updated_at = ?2 WHERE id = 1').bind(before.version, at));
+  out.unshift(db.prepare('UPDATE ladders SET version = CASE WHEN version = ?1 THEN version + 1 ELSE NULL END, updated_at = ?2 WHERE id = ?3').bind(before.version, at, after.id));
   return out;
 }

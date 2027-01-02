@@ -14,10 +14,11 @@ export function GroupBar({ invite }: { invite?: boolean }) {
   const group = useStore((s) => s.group);
   const sync = useStore((s) => s.sync);
   const syncError = useStore((s) => s.syncError);
+  const waiting = useStore((s) => (s.isOrganiser ? s.group?.pending ?? 0 : 0));
   if (!group && (!invite || !cloudAvailable())) return null;
 
   const dot = sync === 'live' ? t.good : sync === 'connecting' ? t.sub : t.bad;
-  const state = sync === 'live' ? 'Up to date' : sync === 'connecting' ? 'Connecting…' : 'No internet: showing the last copy';
+  const state = sync === 'live' ? (waiting ? `${waiting} ${waiting === 1 ? 'person is' : 'people are'} waiting to join. Tap to let them in.` : 'Up to date') : sync === 'connecting' ? 'Connecting…' : 'No internet: showing the last copy';
   return (
     <Pressable
       onPress={() => router.push('/group')} accessibilityRole="button" android_ripple={{ color: t.border }}
@@ -25,7 +26,7 @@ export function GroupBar({ invite }: { invite?: boolean }) {
       {group ? <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: dot }} /> : <Icon name="person" color={t.accent} size={20} />}
       <View style={{ flex: 1 }}>
         <T v="strong" numberOfLines={1}>{group ? group.name : 'Got a group code from a friend?'}</T>
-        <T v="small" color={syncError ? t.bad : t.sub} numberOfLines={3}>{group ? syncError ?? state : 'Join their ladder instead of starting a new one.'}</T>
+        <T v="small" color={syncError ? t.bad : waiting && sync === 'live' ? t.accent : t.sub} numberOfLines={3}>{group ? syncError ?? state : 'Join their ladder instead of starting a new one.'}</T>
       </View>
       <Icon name="chevron" color={t.sub} size={20} />
     </Pressable>

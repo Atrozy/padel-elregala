@@ -49,7 +49,7 @@ export default function SettingsScreen() {
         <Card onPress={() => router.push('/group')} style={{ gap: 4 }}>
           <T v="h3">{account?.email ?? 'Shared ladder'}</T>
           <T v="small" color={t.sub}>
-            {group ? 'Tap to see the connection and who can change what, or to log out.'
+            {group ? `${group.name}. Tap for the code to invite friends, to open another ladder, or to log out.`
               : cloudAvailable() ? 'Create a group or join one with a code, so everyone sees the same ladder on their own phone.'
               : 'Not set up in this version of the app.'}
           </T>
@@ -155,7 +155,7 @@ export default function SettingsScreen() {
 
         <SectionTitle>Data</SectionTitle>
         {group ? (
-          <T v="small" color={t.sub}>This ladder is shared: players, results and face photos are saved online, and everyone who is logged in sees them.</T>
+          <T v="small" color={t.sub}>This ladder is shared: players, results and face photos are saved online, and everyone in the ladder sees them.</T>
         ) : (
           <>
             <T v="small" color={t.sub} style={{ marginBottom: 8 }}>Everything is saved on this phone only. Nothing is sent anywhere unless you create or join a group.</T>

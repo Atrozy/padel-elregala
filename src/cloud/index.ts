@@ -7,7 +7,7 @@ import { API_URL, BUILD } from './config';
 export { BUILD };
 
 /**
- * The shared ladder. It lives in a database on the Padel Elregala server; this file is how the app talks to it.
+ * The shared ladders. They live in a database on the Padel Elregala server; this file is how the app talks to it.
  * The server decides who may change what, and works out ratings and points from the results.
  */
 export const cloudAvailable = (): boolean => true;
@@ -35,7 +35,7 @@ async function keepSession(next: Session | null): Promise<void> {
 }
 
 class ServerError extends Error {
-  constructor(public status: number, message: string) { super(message); }
+  constructor(public status: number, message: string, public notMember = false) { super(message); }
 }
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const s = await readSession();
@@ -55,7 +55,10 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
   }
   let data: unknown = null;
   try { data = await response.json(); } catch { /* not JSON */ }
-  if (!response.ok) throw new ServerError(response.status, (data as { error?: string } | null)?.error ?? 'The server did not answer properly. Try again.');
+  if (!response.ok) {
+    const d = data as { error?: string; notMember?: boolean } | null;
+    throw new ServerError(response.status, d?.error ?? 'The server did not answer properly. Try again.', d?.notMember === true);
+  }
   return data as T;
 }
 
@@ -77,10 +80,30 @@ export async function logIn(email: string, password: string): Promise<Account> {
 export async function sendReset(email: string): Promise<void> {
   await call('POST', '/api/reset', { email: email.trim() });
 }
-/** An admin makes an account for someone else, or gives an existing account a new password. */
-export async function makeAccount(email: string, password: string): Promise<{ uid: string; existed: boolean }> {
-  return call('POST', '/api/account', { email: email.trim(), password });
+/** An admin makes an account for someone else in their ladder, or gives one of its accounts a new password. */
+export async function makeAccount(ladderId: string, email: string, password: string): Promise<{ uid: string; existed: boolean }> {
+  return call('POST', `${at(ladderId)}/account`, { email: email.trim(), password });
 }
+
+const at = (ladderId: string): string => `/api/l/${encodeURIComponent(ladderId)}`;
+/** A ladder I am in. `status` is 'pending' while an admin has not let me in yet. */
+export type LadderRef = { id: string; code: string; name: string; role: 'admin' | 'member'; status: 'active' | 'pending'; owner: boolean; players: number };
+export type ProfileHint = { name: string; start: 1 | 2 | 3; side: 'Left' | 'Right' | 'Both' };
+export type MyLadders = { ladders: LadderRef[]; profile: ProfileHint | null; minBuild: number; latestBuild: number; appUrl: string | null };
+export const myLadders = (): Promise<MyLadders> => call('GET', '/api/ladders');
+export async function createLadder(name: string, code: string, approval: boolean): Promise<LadderRef> {
+  return (await call<{ ladder: LadderRef }>('POST', '/api/ladders', { name, code, approval })).ladder;
+}
+export async function joinLadder(code: string): Promise<LadderRef> {
+  return (await call<{ ladder: LadderRef }>('POST', '/api/join', { code })).ladder;
+}
+export const leaveLadder = (ladderId: string): Promise<unknown> => call('POST', `${at(ladderId)}/leave`);
+export const changeLadder = (ladderId: string, patch: { name?: string; code?: string; approval?: boolean }): Promise<unknown> => call('POST', `${at(ladderId)}/ladder`, patch);
+export type Person = { uid: string; email: string; role: 'admin' | 'member'; status: 'active' | 'pending'; player: string | null; owner: boolean };
+export async function people(ladderId: string): Promise<Person[]> {
+  return (await call<{ people: Person[] }>('GET', `${at(ladderId)}/people`)).people;
+}
+export const changePerson = (ladderId: string, uid: string, action: 'approve' | 'remove' | 'admin' | 'member'): Promise<unknown> => call('POST', `${at(ladderId)}/people`, { uid, action });
 /** Change the email I log in with. The current password is needed. */
 export async function changeEmail(email: string, password: string): Promise<Account> {
   const { account } = await call<{ account: Account }>('POST', '/api/email', { email: email.trim(), password });
@@ -94,8 +117,9 @@ export async function logOut(): Promise<void> {
   await keepSession(null);
 }
 
-export type GroupInfo = { code: string; name: string; ownerUid: string; settings: Settings; admin: boolean; minBuild: number; latestBuild: number; appUrl: string | null };
+export type GroupInfo = { id: string; code: string; name: string; ownerUid: string; owner: boolean; approval: boolean; pending: number; settings: Settings; admin: boolean; minBuild: number; latestBuild: number; appUrl: string | null };
 type ServerState = {
+  code?: string; approval?: boolean; pending?: number; owner?: boolean;
   version: number; name: string; ownerUid: string; minBuild: number; latestBuild?: number; appUrl?: string | null; admin: boolean; photoStamp: string;
   settings: Settings; players: Player[]; matches: Match[]; tournaments: Tournament[];
 };
@@ -110,25 +134,27 @@ export type Watch = {
   live: (fromServer: boolean) => void;
   /** The login is no longer valid: the person has to log in again. */
   signedOut: () => void;
+  /** I am not in this ladder (any more). */
+  notMember: (message: string) => void;
   error: (message: string) => void;
 };
 
 const EVERY = 4000; // how often the app asks the server "anything new?" while it is open
-let watcher: { on: Watch; code: string; version: number; photoStamp: string | null; stopped: boolean; timer: ReturnType<typeof setTimeout> | null } | null = null;
+let watcher: { on: Watch; id: string; version: number; photoStamp: string | null; stopped: boolean; timer: ReturnType<typeof setTimeout> | null } | null = null;
 let pushing = 0;
 
 function deliver(state: ServerState): void {
   const w = watcher;
   if (!w || w.stopped) return;
   w.version = state.version;
-  w.on.group({ code: w.code, name: state.name, ownerUid: state.ownerUid, settings: state.settings, admin: state.admin, minBuild: state.minBuild, latestBuild: state.latestBuild ?? 0, appUrl: state.appUrl ?? null });
+  w.on.group({ id: w.id, code: state.code ?? '', owner: state.owner === true, approval: state.approval === true, pending: state.pending ?? 0, name: state.name, ownerUid: state.ownerUid, settings: state.settings, admin: state.admin, minBuild: state.minBuild, latestBuild: state.latestBuild ?? 0, appUrl: state.appUrl ?? null });
   w.on.players(state.players);
   w.on.matches(state.matches);
   w.on.tournaments(state.tournaments);
   w.on.live(true);
   if (state.photoStamp !== w.photoStamp) {
     const stamp = state.photoStamp;
-    call<{ photos: Record<string, string> }>('GET', '/api/photos').then(({ photos }) => {
+    call<{ photos: Record<string, string> }>('GET', `${at(w.id)}/photos`).then(({ photos }) => {
       if (watcher !== w || w.stopped) return;
       w.photoStamp = stamp;
       w.on.photos(photos);
@@ -141,7 +167,7 @@ async function ask(): Promise<void> {
   const w = watcher;
   if (!w || w.stopped || pushing) return;
   try {
-    const state = await call<ServerState | { same: true }>('GET', `/api/state?v=${w.version}`);
+    const state = await call<ServerState | { same: true }>('GET', `${at(w.id)}/state?v=${w.version}`);
     if (watcher !== w || w.stopped || pushing) return;
     if ('same' in state) w.on.live(true);
     else deliver(state);
@@ -151,6 +177,9 @@ async function ask(): Promise<void> {
     if (e.status === 401) {
       await keepSession(null);
       w.on.signedOut();
+    } else if (e.notMember) {
+      w.stopped = true;
+      w.on.notMember(e.message);
     } else if (e.status === 0) w.on.live(false);
     else w.on.error(e.message);
   }
@@ -167,9 +196,9 @@ function schedule(): void {
 AppState.addEventListener('change', (state) => { if (state === 'active') ask(); });
 
 /** Follow the ladder: every change anyone makes arrives here within a few seconds. Returns a function that stops it. */
-export function watchGroup(code: string, on: Watch): () => void {
+export function watchGroup(id: string, on: Watch): () => void {
   if (watcher) { watcher.stopped = true; if (watcher.timer) clearTimeout(watcher.timer); }
-  const w = { on, code, version: 0, photoStamp: null as string | null, stopped: false, timer: null as ReturnType<typeof setTimeout> | null };
+  const w = { on, id, version: 0, photoStamp: null as string | null, stopped: false, timer: null as ReturnType<typeof setTimeout> | null };
   watcher = w;
   // Photos seen last time are shown straight away.
   AsyncStorage.getItem(PHOTOS).then((text) => {
@@ -201,13 +230,20 @@ function diff<T extends { id: string; stats?: unknown; points?: unknown }>(befor
 let base: AppData | null = null; // what the server has, as far as this phone knows
 let latest: AppData | null = null;
 let sending: Promise<void> | null = null;
+let sendingTo: string | null = null;
+/** Wait until whatever is on its way to the server has arrived. Used before changing to another ladder. */
+export async function settle(): Promise<void> {
+  if (sending) await sending.catch(() => undefined);
+}
 
 /**
  * Send what changed between two versions of the data. Changes made while one is on its way travel together
  * in the next one. When the server refuses, the phone goes back to what the server has.
  */
-export function pushChanges(_code: string, _uid: string, prev: AppData, next: AppData): Promise<void> {
-  if (!sending) base = prev;
+export function pushChanges(ladderId: string, _uid: string, prev: AppData, next: AppData): Promise<void> {
+  // Changes of two ladders never travel together.
+  if (sending && sendingTo !== ladderId) return sending.catch(() => undefined).then(() => pushChanges(ladderId, _uid, prev, next));
+  if (!sending) { base = prev; sendingTo = ladderId; }
   latest = next;
   if (!sending) {
     pushing++;
@@ -222,13 +258,13 @@ export function pushChanges(_code: string, _uid: string, prev: AppData, next: Ap
           const settings = JSON.stringify(from.settings) !== JSON.stringify(to.settings) ? to.settings : undefined;
           base = to;
           if (!settings && ![players, matches, tournaments].some((p) => p.set.length || p.del.length)) continue;
-          const state = await call<ServerState>('POST', '/api/changes', { players, matches, tournaments, settings });
-          if (base === latest) deliver(state);
+          const state = await call<ServerState>('POST', `${at(ladderId)}/changes`, { players, matches, tournaments, settings });
+          if (base === latest && watcher?.id === ladderId) deliver(state);
         }
       } catch (error) {
         // Whatever was waiting is dropped, and the phone shows what the server really has.
         base = latest = null;
-        if (watcher) watcher.version = 0;
+        if (watcher?.id === ladderId) watcher.version = 0;
         throw error;
       } finally {
         sending = null;
@@ -240,6 +276,6 @@ export function pushChanges(_code: string, _uid: string, prev: AppData, next: Ap
   return sending;
 }
 
-export async function savePhoto(_code: string, playerId: string, dataUri: string | null, _uid: string): Promise<void> {
-  await call('PUT', `/api/photo/${encodeURIComponent(playerId)}`, { data: dataUri });
+export async function savePhoto(ladderId: string, playerId: string, dataUri: string | null, _uid: string): Promise<void> {
+  await call('PUT', `${at(ladderId)}/photo/${encodeURIComponent(playerId)}`, { data: dataUri });
 }
