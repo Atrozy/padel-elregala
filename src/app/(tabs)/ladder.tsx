@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, View } from 'react-native';
 
 import { Avatar } from '@/components/Avatar';
+import { LadderCard } from '@/components/GroupBar';
 import { TierBadge } from '@/components/TierBadge';
 import { Button, Empty, Field, Header, IconButton, Screen, T, Tag, signed } from '@/components/ui';
 import { TIERS, recentChange, type Tier } from '@/engine';
@@ -34,6 +35,7 @@ export default function LadderScreen() {
     <Screen>
       <Header title="Ladder" right={perms.canAddPlayers ? <IconButton icon="plus" label="Add players" onPress={() => router.push('/add-players')} /> : undefined} />
       <ScrollView contentContainerStyle={{ padding: 16, paddingTop: 0, paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
+        <LadderCard />
         {!data.players.length ? (
           <Empty title="The ladder is empty" text="Add your players to start. Everyone begins in Silver, Gold or Platinum.">
             <Button title="Add players" kind="main" icon="plus" onPress={() => router.push('/add-players')} />

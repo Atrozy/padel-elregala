@@ -1,11 +1,13 @@
 import { useRouter } from 'expo-router';
-import { Linking, Pressable, View } from 'react-native';
+import { Linking, Pressable, Share, View } from 'react-native';
+
+import { Alert } from '@/alert';
 
 import { cloudAvailable } from '@/cloud';
 import { useStore } from '@/store';
 import { useTheme } from '@/theme';
 import { Icon } from './icons';
-import { T } from './ui';
+import { Button, Row, T } from './ui';
 
 /** One line that says which shared group this phone is in and whether it is up to date. */
 export function GroupBar({ invite }: { invite?: boolean }) {
@@ -48,5 +50,41 @@ export function UpdateBar() {
       </View>
       <Icon name="chevron" color={t.onBall} size={20} />
     </Pressable>
+  );
+}
+
+/** Ladder tab: which ladder this is, its code to invite friends with, and the way to my other ladders. */
+export function LadderCard() {
+  const t = useTheme();
+  const router = useRouter();
+  const group = useStore((s) => s.group);
+  const admin = useStore((s) => s.isOrganiser);
+  const players = useStore((s) => s.data.players.length);
+  if (!group) return null;
+  const invite = () => {
+    Share.share({ message: `Join my padel ladder "${group.name}" on Padel Elregala.\nAndroid app or iPhone web app: https://padel-elregala.pages.dev\nCreate an account, tap "Join a ladder with a code" and type: ${group.code}` })
+      .catch(() => Alert.alert('The code', `Send this code to your friends: ${group.code}`));
+  };
+  return (
+    <View style={{ backgroundColor: t.court, borderRadius: 18, padding: 14, gap: 10, marginBottom: 14 }}>
+      <Pressable onPress={() => router.push('/group')} accessibilityRole="button" style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+        <View style={{ flex: 1, gap: 2 }}>
+          <T v="h1" color="#FFFFFF" numberOfLines={1}>{group.name}</T>
+          <T v="small" color="#FFFFFF">
+            {players} player{players === 1 ? '' : 's'}{admin ? ' · You are an admin' : ''}{admin && group.pending ? ` · ${group.pending} waiting to join` : ''}
+          </T>
+        </View>
+        {!!group.code && (
+          <View style={{ alignItems: 'flex-end' }}>
+            <T v="label" color="#FFFFFF">Code</T>
+            <T v="h3" color="#FFFFFF" selectable>{group.code}</T>
+          </View>
+        )}
+      </Pressable>
+      <Row>
+        {!!group.code && <Button small title="Invite friends" icon="plus" kind="main" onPress={invite} style={{ flex: 1 }} />}
+        <Button small title="My ladders" icon="swap" onPress={() => { useStore.getState().closeLadder(); }} style={{ flex: 1 }} />
+      </Row>
+    </View>
   );
 }
